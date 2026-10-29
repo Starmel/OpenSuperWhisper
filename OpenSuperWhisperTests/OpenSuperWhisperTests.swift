@@ -283,7 +283,7 @@ final class WhisperStateIsolationTests: XCTestCase {
         let segments = try XCTUnwrap(vad.speechSegments(in: padded, threshold: 0.5))
         XCTAssertFalse(segments.isEmpty, "VAD must detect speech in the padded sample")
 
-        let trimmed = WhisperEngine.speechOnlySamples(from: padded, segments: segments)
+        let trimmed = WhisperEngine.speechOnlyAudio(from: padded, segments: segments).samples
         XCTAssertLessThan(
             trimmed.count, padded.count - 8 * 16000,
             "VAD trimming must drop most of the 10s of padded silence"

@@ -6,6 +6,44 @@ final class WhisperTurboRegressionTests: XCTestCase {
     private static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
 
+    func testGreedyTurboPreservesLongDictationWithEitherTimestampFormat() async throws {
+        guard let modelPath = ProcessInfo.processInfo.environment["OSW_TEST_TURBO_MODEL"] else {
+            throw XCTSkip("Set OSW_TEST_TURBO_MODEL to large-v3-turbo")
+        }
+        let engine = WhisperEngine(modelPath: modelPath)
+        try await engine.initialize()
+        for language in ["en", "ru"] {
+            let fixture = Self.repoRoot.appendingPathComponent("OpenSuperWhisperTests/Fixtures/long_\(language)")
+            let reference = try String(contentsOf: fixture.appendingPathExtension("txt"), encoding: .utf8)
+            var settings = Settings()
+            settings.selectedLanguage = language
+            settings.showTimestamps = false
+            settings.initialPrompt = ""
+            settings.useBeamSearch = false
+            settings.temperature = 0
+            settings.noSpeechThreshold = 0.6
+            settings.vadThreshold = 0.5
+            settings.suppressBlankAudio = true
+            let start = ContinuousClock.now
+            let plain = try await engine.transcribeAudioDetailed(url: fixture.appendingPathExtension("m4a"), settings: settings)
+            let errorRate = Self.wordErrorRate(reference: reference, transcription: plain.text)
+            print("[TURBO-GREEDY-\(language)] elapsed=\(start.duration(to: .now)) WER=\(errorRate) text=\(plain.text)")
+            XCTAssertLessThan(errorRate, 0.1, plain.text)
+            XCTAssertTrue(plain.text.lowercased().contains(language == "ru" ? "серебряный" : "silver"), plain.text)
+            XCTAssertFalse(plain.text.contains("->"))
+            settings.showTimestamps = true
+            let timestamped = try await engine.transcribeAudioDetailed(url: fixture.appendingPathExtension("m4a"), settings: settings)
+            XCTAssertEqual(timestamped.segments, plain.segments)
+            let lines = timestamped.text.components(separatedBy: "\n")
+            XCTAssertEqual(lines.count, plain.segments.count)
+            XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("[") && $0.contains("->") })
+            let withoutTimestamps = lines.map { line in
+                line.replacingOccurrences(of: #"^\[[0-9.]+->[0-9.]+\] "#, with: "", options: .regularExpression)
+            }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(withoutTimestamps, plain.text)
+        }
+    }
+
     func testTurboBeamSearchPreservesLongDictation() async throws {
         guard let modelPath = ProcessInfo.processInfo.environment["OSW_TEST_TURBO_MODEL"] else {
             throw XCTSkip("Set OSW_TEST_TURBO_MODEL to large-v3-turbo")

@@ -56,6 +56,48 @@ class WhisperEngine: TranscriptionEngine {
         let segments: [DecodedSegment]
     }
 
+    struct SpeechAudio {
+        struct SpeechSpan {
+            let processedRange: Range<Int>
+            let originalRange: Range<Int>
+        }
+
+        let samples: [Float]
+        let timeline: [SpeechSpan]
+
+        func originalTimeRange(startCs: Int64, endCs: Int64) -> ClosedRange<Int64> {
+            let start = originalTimeCentiseconds(startCs, isEnd: false)
+            let end = originalTimeCentiseconds(endCs, isEnd: true)
+            return start...max(start, end)
+        }
+
+        private func originalTimeCentiseconds(_ time: Int64, isEnd: Bool) -> Int64 {
+            guard let last = timeline.last else { return 0 }
+            let sample = Double(time) * 160
+            var lower = 0
+            var upper = timeline.count
+            while lower < upper {
+                let middle = (lower + upper) / 2
+                if Double(timeline[middle].processedRange.upperBound) <= sample {
+                    lower = middle + 1
+                } else {
+                    upper = middle
+                }
+            }
+            guard lower < timeline.count else { return Int64(last.originalRange.upperBound / 160) }
+            let span = timeline[lower]
+            if sample <= Double(span.processedRange.lowerBound) {
+                let originalSample = isEnd && lower > 0
+                    ? timeline[lower - 1].originalRange.upperBound
+                    : span.originalRange.lowerBound
+                return Int64(originalSample / 160)
+            }
+            let originalSample = Double(span.originalRange.lowerBound)
+                + sample - Double(span.processedRange.lowerBound)
+            return Int64(originalSample / 160)
+        }
+    }
+
     var engineName: String { "Whisper" }
     
     /// Silero VAD model shipped in the app bundle; always used to drop
@@ -199,11 +241,7 @@ class WhisperEngine: TranscriptionEngine {
         if speechSegments.isEmpty {
             return DetailedTranscription(text: "", segments: [])
         }
-        // Timestamps of the trimmed audio would not match the original file,
-        // so trimming is applied only when timestamps are not requested.
-        let samples = settings.showTimestamps
-            ? converted
-            : Self.speechOnlySamples(from: converted, segments: speechSegments)
+        let speechAudio = Self.speechOnlyAudio(from: converted, segments: speechSegments)
         
         let nThreads = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8))
         
@@ -258,7 +296,7 @@ class WhisperEngine: TranscriptionEngine {
         // recordings (a hallucination on silence cannot poison the next one).
         try prepareForRecording()
         
-        guard context.full(samples: samples, params: &cParams) else {
+        guard context.full(samples: speechAudio.samples, params: &cParams) else {
             if abortFlag.isSet || Task.isCancelled {
                 throw CancellationError()
             }
@@ -279,18 +317,20 @@ class WhisperEngine: TranscriptionEngine {
             }
             
             guard let segmentText = context.fullGetSegmentText(iSegment: i) else { continue }
-            let segmentEnd = context.fullGetSegmentT1(iSegment: i)
+            let timeRange = speechAudio.originalTimeRange(
+                startCs: context.fullGetSegmentT0(iSegment: i),
+                endCs: context.fullGetSegmentT1(iSegment: i)
+            )
             decodedSegments.append(
                 DecodedSegment(
                     text: segmentText,
-                    endTimeCentiseconds: segmentEnd
+                    endTimeCentiseconds: timeRange.upperBound
                 )
             )
             
             if settings.showTimestamps {
-                let t0 = context.fullGetSegmentT0(iSegment: i)
                 segmentTexts.append(
-                    String(format: "[%.1f->%.1f] ", Float(t0) / 100.0, Float(segmentEnd) / 100.0)
+                    String(format: "[%.1f->%.1f] ", Float(timeRange.lowerBound) / 100.0, Float(timeRange.upperBound) / 100.0)
                         + segmentText
                 )
             } else {
@@ -344,7 +384,7 @@ class WhisperEngine: TranscriptionEngine {
         params.noContext = false
         let rollingContextCapacity = max(1, modelTextContext / 2)
         params.nMaxTextCtx = Int32(clamping: rollingContextCapacity)
-        params.noTimestamps = !settings.showTimestamps
+        params.noTimestamps = false
         params.suppressBlank = settings.suppressBlankAudio
         let isAutoDetect = settings.selectedLanguage == "auto"
         params.language = isAutoDetect ? nil : settings.selectedLanguage
@@ -384,26 +424,33 @@ class WhisperEngine: TranscriptionEngine {
     /// each segment (already padded by the VAD) gets 0.1s of the following
     /// audio as overlap and segments are separated by 0.1s of silence, so the
     /// decoder still sees natural pauses between phrases.
-    static func speechOnlySamples(from samples: [Float], segments: [WhisperVadSegment]) -> [Float] {
+    static func speechOnlyAudio(from samples: [Float], segments: [WhisperVadSegment]) -> SpeechAudio {
         let samplesPerCs = 160 // 16 kHz / 100
         let overlapSamples = 1600 // 0.1 s
         let gapSamples = 1600 // 0.1 s
         
         var result = [Float]()
+        var timeline = [SpeechAudio.SpeechSpan]()
+        timeline.reserveCapacity(segments.count)
         for (index, segment) in segments.enumerated() {
             let start = min(max(0, Int(segment.startCs) * samplesPerCs), samples.count)
-            var end = min(Int(segment.endCs) * samplesPerCs, samples.count)
+            let speechEnd = min(Int(segment.endCs) * samplesPerCs, samples.count)
+            guard speechEnd > start else { continue }
+            var end = speechEnd
             if index < segments.count - 1 {
                 end = min(end + overlapSamples, samples.count)
             }
-            guard end > start else { continue }
+            timeline.append(.init(
+                processedRange: result.count..<(result.count + speechEnd - start),
+                originalRange: start..<speechEnd
+            ))
             
             result.append(contentsOf: samples[start..<end])
             if index < segments.count - 1 {
                 result.append(contentsOf: repeatElement(0, count: gapSamples))
             }
         }
-        return result
+        return SpeechAudio(samples: result, timeline: timeline)
     }
     
     func getSupportedLanguages() -> [String] {
