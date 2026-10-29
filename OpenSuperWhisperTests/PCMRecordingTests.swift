@@ -1,9 +1,56 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import XCTest
 @testable import OpenSuperWhisper
 
 final class PCMRecordingTests: XCTestCase {
+    func testCaptureRejectsUnavailableSelectedMicrophone() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("missing-microphone.wav")
+        XCTAssertThrowsError(try PCMRecordingSession(url: url, deviceID: "missing-\(UUID())"))
+    }
+
+    func testCaptureBufferPreservesSamplesAcrossFormats() throws {
+        for interleaved in [false, true] {
+            for channels: AVAudioChannelCount in [1, 2, 4] {
+                let layout = try XCTUnwrap(AVAudioChannelLayout(
+                    layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels))
+                let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                    sampleRate: 48000, interleaved: interleaved, channelLayout: layout))
+                let source = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
+                source.frameLength = 128
+                let sourceBuffers = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+                for (index, audioBuffer) in sourceBuffers.enumerated() {
+                    let values = audioBuffer.mData!.assumingMemoryBound(to: Float.self)
+                    for frame in 0..<Int(audioBuffer.mDataByteSize) / MemoryLayout<Float>.size {
+                        values[frame] = Float(index * 1000 + frame) / 10000
+                    }
+                }
+                var sample: CMSampleBuffer?
+                var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48000),
+                    presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+                XCTAssertEqual(CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: nil,
+                    dataReady: false, makeDataReadyCallback: nil, refcon: nil,
+                    formatDescription: format.formatDescription, sampleCount: 128,
+                    sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                    sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &sample), noErr)
+                let sampleBuffer = try XCTUnwrap(sample)
+                XCTAssertEqual(CMSampleBufferSetDataBufferFromAudioBufferList(sampleBuffer,
+                    blockBufferAllocator: kCFAllocatorDefault, blockBufferMemoryAllocator: kCFAllocatorDefault,
+                    flags: 0, bufferList: source.audioBufferList), noErr)
+                let copied = try PCMRecordingSession.pcmBuffer(from: sampleBuffer)
+                XCTAssertEqual(copied.frameLength, source.frameLength)
+                XCTAssertEqual(copied.format, source.format)
+                let copiedBuffers = UnsafeMutableAudioBufferListPointer(copied.mutableAudioBufferList)
+                XCTAssertEqual(copiedBuffers.count, sourceBuffers.count)
+                for index in sourceBuffers.indices {
+                    XCTAssertEqual(Data(bytes: sourceBuffers[index].mData!, count: Int(sourceBuffers[index].mDataByteSize)),
+                                   Data(bytes: copiedBuffers[index].mData!, count: Int(copiedBuffers[index].mDataByteSize)))
+                }
+            }
+        }
+    }
+
     func testResamplingDoesNotDependOnInputChunkBoundaries() throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
         let frameCount = 65760
@@ -107,10 +154,16 @@ final class PCMRecordingTests: XCTestCase {
                           "Microphone permission is required")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pcm-microphone-\(UUID()).wav")
         defer { try? FileManager.default.removeItem(at: url) }
-        let session = try PCMRecordingSession(url: url)
+        let device = try XCTUnwrap(AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone], mediaType: .audio, position: .unspecified
+        ).devices.first { $0.transportType == Int32(kAudioDeviceTransportTypeBuiltIn) })
+        let previousDefault = MicrophoneService.shared.getCurrentSystemDefaultInputDevice()
+        let session = try PCMRecordingSession(url: url, deviceID: device.uniqueID)
         try session.start()
         try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(MicrophoneService.shared.getCurrentSystemDefaultInputDevice(), previousDefault)
         let recording = try session.finish()
+        XCTAssertEqual(MicrophoneService.shared.getCurrentSystemDefaultInputDevice(), previousDefault)
         XCTAssertGreaterThan(recording.duration, 1)
         let converted = try await WhisperEngine().convertAudioToPCM(fileURL: url)
         let fromFile = try XCTUnwrap(converted)

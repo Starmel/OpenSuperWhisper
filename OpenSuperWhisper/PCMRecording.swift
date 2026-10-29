@@ -123,37 +123,72 @@ final class PCMRecordingWriter {
     }
 }
 
-final class PCMRecordingSession {
-    private let engine = AVAudioEngine()
+final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private let captureSession = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.opensuperwhisper.pcm", qos: .userInitiated)
-    private let writer: PCMRecordingWriter
+    private let url: URL
+    private var writer: PCMRecordingWriter?
     private var failure: Error?
+    private var runtimeErrorObserver: NSObjectProtocol?
     private let onFailure: (Error) -> Void
 
-    init(url: URL, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+    init(url: URL, deviceID: String, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+        self.url = url
         self.onFailure = onFailure
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        writer = try PCMRecordingWriter(url: url, inputFormat: format)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {
-                self.queue.async { self.recordFailure(TranscriptionError.audioConversionFailed) }
-                return
-            }
-            copy.frameLength = buffer.frameLength
-            let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-            let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-            for index in source.indices {
-                memcpy(destination[index].mData!, source[index].mData!, Int(source[index].mDataByteSize))
-            }
-            self.queue.async {
-                guard self.failure == nil else { return }
-                do { try self.writer.append(copy) }
-                catch { self.recordFailure(error) }
-            }
+        super.init()
+        guard let device = AVCaptureDevice(uniqueID: deviceID) else {
+            throw NSError(domain: "PCMRecordingSession", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "The selected microphone is unavailable."])
         }
-        engine.prepare()
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioDataOutput()
+        captureSession.beginConfiguration()
+        defer { captureSession.commitConfiguration() }
+        guard captureSession.canAddInput(input) else { throw TranscriptionError.audioConversionFailed }
+        captureSession.addInput(input)
+        guard captureSession.canAddOutput(output) else { throw TranscriptionError.audioConversionFailed }
+        captureSession.addOutput(output)
+        output.setSampleBufferDelegate(self, queue: queue)
+        runtimeErrorObserver = NotificationCenter.default.addObserver(
+            forName: .AVCaptureSessionRuntimeError, object: captureSession, queue: nil
+        ) { [weak self] notification in
+            guard let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error else { return }
+            self?.queue.async { [weak self] in self?.recordFailure(error) }
+        }
+    }
+
+    deinit {
+        if let runtimeErrorObserver { NotificationCenter.default.removeObserver(runtimeErrorObserver) }
+    }
+
+    static func pcmBuffer(from sampleBuffer: CMSampleBuffer) throws -> AVAudioPCMBuffer {
+        let count = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard count > 0, count <= Int(Int32.max),
+              let description = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            throw TranscriptionError.audioConversionFailed
+        }
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else {
+            throw TranscriptionError.audioConversionFailed
+        }
+        buffer.frameLength = AVAudioFrameCount(count)
+        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer, at: 0, frameCount: Int32(count), into: buffer.mutableAudioBufferList
+        )
+        guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        return buffer
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard failure == nil else { return }
+        do {
+            let buffer = try Self.pcmBuffer(from: sampleBuffer)
+            if writer == nil { writer = try PCMRecordingWriter(url: url, inputFormat: buffer.format) }
+            try writer?.append(buffer)
+        } catch {
+            recordFailure(error)
+        }
     }
 
     private func recordFailure(_ error: Error) {
@@ -162,18 +197,25 @@ final class PCMRecordingSession {
         onFailure(error)
     }
 
-    func start() throws { try engine.start() }
+    func start() throws {
+        captureSession.startRunning()
+        guard captureSession.isRunning else {
+            throw queue.sync { failure ?? TranscriptionError.audioConversionFailed }
+        }
+    }
 
     func cancel() {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        queue.sync {}
+        captureSession.stopRunning()
+        queue.sync { writer = nil }
     }
 
     func finish() throws -> RecordedAudio {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        captureSession.stopRunning()
         return try queue.sync {
+            guard let writer else {
+                if let failure { throw failure }
+                return RecordedAudio(url: url, samples: [])
+            }
             do {
                 if let failure { throw failure }
                 return try writer.finish()
