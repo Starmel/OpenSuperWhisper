@@ -1,9 +1,27 @@
 #!/bin/zsh
 
+set -e
+set -o pipefail
+
+cd "${0:A:h}"
+
 JUST_BUILD=false
-if [[ "$1" == "build" ]]; then
-    JUST_BUILD=true
-fi
+CONFIGURATION=Debug
+for argument in "$@"; do
+    case "$argument" in
+        build) JUST_BUILD=true ;;
+        release) CONFIGURATION=Release ;;
+        *)
+            echo "Usage: $0 [release] [build]" >&2
+            exit 2
+            ;;
+    esac
+done
+
+while pgrep -x xcodebuild >/dev/null; do
+    echo "Waiting for the running Xcode build..."
+    sleep 5
+done
 
 # Configure libwhisper
 echo "Configuring libwhisper..."
@@ -29,34 +47,30 @@ if [[ $? -ne 0 ]]; then
 fi
 
 echo "Copying libomp.dylib..."
-cp /opt/homebrew/opt/libomp/lib/libomp.dylib ./build/libomp.dylib
+install -m 755 /opt/homebrew/opt/libomp/lib/libomp.dylib ./build/libomp.dylib
 install_name_tool -id "@rpath/libomp.dylib" ./build/libomp.dylib
 codesign --force --sign - ./build/libomp.dylib
 
-# Build the app
-echo "Building OpenSuperWhisper..."
-BUILD_OUTPUT=$(xcodebuild -scheme OpenSuperWhisper -configuration Debug -jobs 8 -derivedDataPath build -quiet -destination 'platform=macOS,arch=arm64' -skipPackagePluginValidation -skipMacroValidation -UseModernBuildSystem=YES -clonedSourcePackagesDirPath SourcePackages -skipUnavailableActions CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO OTHER_CODE_SIGN_FLAGS="--entitlements OpenSuperWhisper/OpenSuperWhisper.entitlements" build 2>&1)
-
-# sudo gem install xcpretty
-if command -v xcpretty &> /dev/null
-then
-    echo "$BUILD_OUTPUT" | xcpretty --simple --color
-else
-    echo "$BUILD_OUTPUT"
+APP_DIRECTORY="$PWD/build/$CONFIGURATION"
+BUILD_LOG=$(mktemp "${TMPDIR:-/tmp}/opensuperwhisper-build.XXXXXX")
+echo "Building OpenSuperWhisper ($CONFIGURATION)..."
+echo "Build log: $BUILD_LOG"
+if ! xcodebuild -project OpenSuperWhisper.xcodeproj -scheme OpenSuperWhisper \
+    -configuration "$CONFIGURATION" -jobs 8 -quiet \
+    -destination 'platform=macOS,arch=arm64' \
+    -skipPackagePluginValidation -skipMacroValidation \
+    CONFIGURATION_BUILD_DIR="$APP_DIRECTORY" \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+    build 2>&1 | tee "$BUILD_LOG"; then
+    echo "Build failed! Full log: $BUILD_LOG" >&2
+    exit 1
 fi
 
-# Check if build output contains BUILD FAILED or if the command failed
-if [[ $? -eq 0 ]] && [[ ! "$BUILD_OUTPUT" =~ "BUILD FAILED" ]]; then
-    echo "Building successful!"
-    if $JUST_BUILD; then
-        exit 0
-    fi
-    echo "Starting the app..."
-    # Remove quarantine attribute if exists
-    xattr -d com.apple.quarantine ./Build/Build/Products/Debug/OpenSuperWhisper.app 2>/dev/null || true
-    # Run the app and show logs
-    ./Build/Build/Products/Debug/OpenSuperWhisper.app/Contents/MacOS/OpenSuperWhisper
-else
-    echo "Build failed!"
-    exit 1
-fi 
+APP_PATH="$APP_DIRECTORY/OpenSuperWhisper.app"
+echo "Built: $APP_PATH"
+if $JUST_BUILD; then
+    exit 0
+fi
+
+echo "Starting the app..."
+open -n "$APP_PATH"
