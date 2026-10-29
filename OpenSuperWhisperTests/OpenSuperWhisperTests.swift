@@ -269,7 +269,7 @@ final class WhisperStateIsolationTests: XCTestCase {
 
         // Pure silence: no speech segments at all.
         let silence = [Float](repeating: 0, count: 16000 * 3)
-        let silenceSegments = try XCTUnwrap(vad.speechSegments(in: silence))
+        let silenceSegments = try XCTUnwrap(vad.speechSegments(in: silence, threshold: 0.5))
         XCTAssertTrue(silenceSegments.isEmpty, "VAD must not detect speech in pure silence")
 
         // Speech padded with 5s of silence on both sides: VAD trims the
@@ -280,7 +280,7 @@ final class WhisperStateIsolationTests: XCTestCase {
         let padding = [Float](repeating: 0, count: 16000 * 5)
         let padded = padding + speech + padding
 
-        let segments = try XCTUnwrap(vad.speechSegments(in: padded))
+        let segments = try XCTUnwrap(vad.speechSegments(in: padded, threshold: 0.5))
         XCTAssertFalse(segments.isEmpty, "VAD must detect speech in the padded sample")
 
         let trimmed = WhisperEngine.speechOnlySamples(from: padded, segments: segments)

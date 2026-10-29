@@ -108,6 +108,12 @@ class SettingsViewModel: ObservableObject {
         }
     }
 
+    @Published var vadThreshold: Double {
+        didSet {
+            AppPreferences.shared.vadThreshold = vadThreshold
+        }
+    }
+
     @Published var initialPrompt: String {
         didSet {
             AppPreferences.shared.initialPrompt = initialPrompt
@@ -216,6 +222,7 @@ class SettingsViewModel: ObservableObject {
         self.showTimestamps = prefs.showTimestamps
         self.temperature = prefs.temperature
         self.noSpeechThreshold = prefs.noSpeechThreshold
+        self.vadThreshold = prefs.vadThreshold
         self.initialPrompt = prefs.initialPrompt
         self.useBeamSearch = prefs.useBeamSearch
         self.beamSize = prefs.beamSize
@@ -648,6 +655,7 @@ struct Settings {
     var showTimestamps: Bool
     var temperature: Double
     var noSpeechThreshold: Double
+    var vadThreshold: Double
     var initialPrompt: String
     var useBeamSearch: Bool
     var beamSize: Int
@@ -668,6 +676,7 @@ struct Settings {
         self.showTimestamps = prefs.showTimestamps
         self.temperature = prefs.temperature
         self.noSpeechThreshold = prefs.noSpeechThreshold
+        self.vadThreshold = prefs.vadThreshold
         self.initialPrompt = prefs.initialPrompt
         self.useBeamSearch = prefs.useBeamSearch
         self.beamSize = prefs.beamSize
@@ -1083,6 +1092,10 @@ struct SettingsView: View {
     private var advancedSettings: some View {
         ScrollView {
             VStack(spacing: 20) {
+                if viewModel.selectedEngine == "whisper" {
+                    VADSettingsView(threshold: $viewModel.vadThreshold)
+                }
+
                 // Decoding Strategy
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Decoding Strategy")

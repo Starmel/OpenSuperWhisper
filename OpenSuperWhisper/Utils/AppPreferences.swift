@@ -77,6 +77,9 @@ final class AppPreferences {
     
     @UserDefault(key: "noSpeechThreshold", defaultValue: 0.6)
     var noSpeechThreshold: Double
+
+    @UserDefault(key: "vadThreshold", defaultValue: 0.5)
+    var vadThreshold: Double
     
     @UserDefault(key: "initialPrompt", defaultValue: "")
     var initialPrompt: String

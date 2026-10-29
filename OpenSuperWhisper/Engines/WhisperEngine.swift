@@ -193,7 +193,7 @@ class WhisperEngine: TranscriptionEngine {
         // produce hallucinated text and long pauses are not decoded at all.
         // (whisper_full_with_state has no built-in VAD path — params.vad works
         // only through whisper_full, which would share decoding state.)
-        let speechSegments = try detectSpeech(in: converted)
+        let speechSegments = try detectSpeech(in: converted, threshold: Float(settings.vadThreshold))
         try Task.checkCancellation()
         if abortFlag.isSet { throw CancellationError() }
         if speechSegments.isEmpty {
@@ -370,11 +370,11 @@ class WhisperEngine: TranscriptionEngine {
     
     // MARK: - VAD
     
-    private func detectSpeech(in samples: [Float]) throws -> [WhisperVadSegment] {
+    private func detectSpeech(in samples: [Float], threshold: Float) throws -> [WhisperVadSegment] {
         guard let vadContext else {
             throw TranscriptionError.contextInitializationFailed
         }
-        guard let segments = vadContext.speechSegments(in: samples) else {
+        guard let segments = vadContext.speechSegments(in: samples, threshold: threshold) else {
             throw TranscriptionError.processingFailed
         }
         return segments

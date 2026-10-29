@@ -42,11 +42,13 @@ public class MyWhisperVadContext {
         }
     }
     
-    public func speechSegments(in samples: [Float]) -> [WhisperVadSegment]? {
+    public func speechSegments(in samples: [Float], threshold: Float) -> [WhisperVadSegment]? {
         guard let vctx = vctx else { return nil }
+        var params = whisper_vad_default_params()
+        params.threshold = threshold
         
         let segmentsPtr = samples.withUnsafeBufferPointer { buffer in
-            whisper_vad_segments_from_samples(vctx, whisper_vad_default_params(), buffer.baseAddress, Int32(buffer.count))
+            whisper_vad_segments_from_samples(vctx, params, buffer.baseAddress, Int32(buffer.count))
         }
         guard let segmentsPtr = segmentsPtr else { return nil }
         defer { whisper_vad_free_segments(segmentsPtr) }
