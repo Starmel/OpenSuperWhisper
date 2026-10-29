@@ -1,3 +1,4 @@
+import FluidAudio
 import XCTest
 @testable import OpenSuperWhisper
 
@@ -72,6 +73,36 @@ final class VADSettingsTests: XCTestCase {
         XCTAssertEqual(SettingsViewModel().vadThreshold, 0.25)
         XCTAssertEqual(Settings().vadThreshold, 0.25)
         XCTAssertEqual(Settings().noSpeechThreshold, noSpeechThreshold)
+    }
+}
+
+final class FluidAudioLanguageSettingsTests: XCTestCase {
+    func testAllOfferedParakeetLanguagesHaveNativeLanguageHints() {
+        for code in LanguageUtil.parakeetV3Languages {
+            XCTAssertNotNil(Language(rawValue: code), "No FluidAudio hint for \(code)")
+        }
+    }
+
+    func testParakeetV3UsesSelectedLanguageForScriptFiltering() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["OSW_TEST_FLUID_AUDIO"] == "1",
+            "Set OSW_TEST_FLUID_AUDIO=1 to exercise cached Parakeet v3")
+        try XCTSkipUnless(AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3), version: .v3),
+            "Parakeet v3 must already be cached")
+        let engine = FluidAudioEngine(modelVersion: "v3")
+        try await engine.initialize()
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let audio = root.appendingPathComponent("OpenSuperWhisperTests/Fixtures/long_ru.m4a")
+        var settings = Settings()
+        settings.useAsianAutocorrect = false
+        for language in ["ru", "en"] {
+            settings.selectedLanguage = language
+            let text = try await engine.transcribeAudio(url: audio, settings: settings)
+            let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+            let matching = letters.filter { language == "ru" ? (0x0400...0x04FF).contains($0.value) : $0.isASCII }
+            XCTAssertGreaterThan(letters.count, 20, text)
+            XCTAssertGreaterThan(Double(matching.count) / Double(max(1, letters.count)), 0.9, text)
+            print("[FLUID-LANGUAGE-\(language)] \(text)")
+        }
     }
 }
 

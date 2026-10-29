@@ -81,7 +81,11 @@ class FluidAudioEngine: TranscriptionEngine {
         // Perform actual transcription - FluidAudio will emit progress automatically
         // FluidAudio 0.15.x requires an explicit decoder state per transcription.
         var decoderState = try TdtDecoderState(decoderLayers: await asrManager.decoderLayerCount)
-        let result = try await asrManager.transcribe(url, decoderState: &decoderState)
+        let result = try await asrManager.transcribe(
+            url,
+            decoderState: &decoderState,
+            language: Language(rawValue: settings.selectedLanguage)
+        )
         
         guard !isCancelled else {
             throw CancellationError()
