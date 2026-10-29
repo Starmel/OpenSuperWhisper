@@ -10,9 +10,27 @@ enum Permission {
 }
 
 class PermissionsManager: ObservableObject {
-    @Published var isMicrophonePermissionGranted = false
-    @Published var isAccessibilityPermissionGranted = false
+    @Published var isMicrophonePermissionGranted = false {
+        didSet {
+            if !isMicrophonePermissionGranted { isPermissionSetupPresented = true }
+        }
+    }
+    @Published var isAccessibilityPermissionGranted = false {
+        didSet {
+            if !isAccessibilityPermissionGranted { isPermissionSetupPresented = true }
+        }
+    }
     @Published var isInputMonitoringPermissionGranted = false
+    @Published private(set) var isPermissionSetupPresented = false
+
+    var hasRequiredPermissions: Bool {
+        isMicrophonePermissionGranted && isAccessibilityPermissionGranted
+    }
+
+    func continueFromPermissionSetup() {
+        guard hasRequiredPermissions else { return }
+        isPermissionSetupPresented = false
+    }
     /// False until the first async TCC check completes; the UI must not show
     /// "permission missing" warnings while the actual status is still unknown,
     /// otherwise they flash on every settings screen open.

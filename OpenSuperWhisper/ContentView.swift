@@ -355,8 +355,7 @@ struct ContentView: View {
     var body: some View {
         VStack {
             if permissionsManager.hasCompletedInitialCheck,
-               !permissionsManager.isMicrophonePermissionGranted
-                || !permissionsManager.isAccessibilityPermissionGranted
+               permissionsManager.isPermissionSetupPresented
             {
                 PermissionsView(permissionsManager: permissionsManager)
             } else {
@@ -647,10 +646,9 @@ struct ContentView: View {
             viewModel.loadInitialData()
         }
         .overlay {
-            let isPermissionsGranted = permissionsManager.isMicrophonePermissionGranted
-                && permissionsManager.isAccessibilityPermissionGranted
+            let isPermissionsGranted = permissionsManager.hasRequiredPermissions
 
-            if viewModel.transcriptionService.isLoading && isPermissionsGranted {
+            if viewModel.transcriptionService.isLoading && isPermissionsGranted && !permissionsManager.isPermissionSetupPresented {
                 ZStack {
                     Color.black.opacity(0.3)
                     VStack(spacing: 16) {
@@ -699,7 +697,7 @@ struct PermissionsView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Text("Required Permissions")
+            Text("Permissions")
                 .font(.title)
                 .padding()
 
@@ -719,7 +717,27 @@ struct PermissionsView: View {
                 action: { permissionsManager.openSystemPreferences(for: .accessibility) }
             )
 
+            PermissionRow(
+                isGranted: permissionsManager.isInputMonitoringPermissionGranted,
+                title: "Input Monitoring",
+                description: "Only needed for single modifier key shortcuts (⌘, ⌥, ⇧, ⌃, Fn). You can continue without it.",
+                isOptional: true,
+                action: { permissionsManager.requestInputMonitoringPermissionOrOpenSystemPreferences() }
+            )
+
             Spacer()
+
+            if permissionsManager.hasRequiredPermissions {
+                HStack {
+                    Spacer()
+                    Button("Continue") {
+                        permissionsManager.continueFromPermissionSetup()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
         .padding()
     }
@@ -729,17 +747,25 @@ struct PermissionRow: View {
     let isGranted: Bool
     let title: String
     let description: String
+    var isOptional: Bool = false
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: isGranted ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundColor(isGranted ? .green : .red)
+                Image(systemName: isGranted ? "checkmark.circle.fill" : (isOptional ? "minus.circle" : "xmark.circle.fill"))
+                    .foregroundColor(isGranted ? .green : (isOptional ? .secondary : .red))
 
-                Text(title)
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                    if isOptional {
+                        Text("Optional")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
 
                 Spacer()
 
@@ -748,6 +774,8 @@ struct PermissionRow: View {
                         action()
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
             }
 
@@ -1383,5 +1411,33 @@ enum ThemePalette {
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
         ContentView()
+    }
+}
+
+struct OptionalPermission_Previews: PreviewProvider {
+    static var previews: some View {
+        ForEach([ColorScheme.light, .dark], id: \.self) { scheme in
+            VStack(spacing: 20) {
+                ForEach([false, true], id: \.self) { granted in
+                    PermissionRow(
+                        isGranted: granted,
+                        title: "Input Monitoring",
+                        description: "Only needed for single modifier key shortcuts (⌘, ⌥, ⇧, ⌃, Fn). You can continue without it.",
+                        isOptional: true,
+                        action: {}
+                    )
+                }
+                HStack {
+                    Spacer()
+                    Button("Continue") {}
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding()
+            .frame(width: 450)
+            .preferredColorScheme(scheme)
+        }
     }
 }
