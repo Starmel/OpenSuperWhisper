@@ -64,6 +64,18 @@ class ContentViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // Views read these through nested ObservableObjects, which don't
+        // re-render them on their own (the "Loading Whisper Model..." overlay
+        // could stay up). Forward the flags the UI uses, not progress.
+        Publishers.Merge3(
+            transcriptionService.$isLoading.removeDuplicates(),
+            transcriptionService.$isTranscribing.removeDuplicates(),
+            transcriptionQueue.$isProcessing.removeDuplicates()
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.objectWillChange.send() }
+        .store(in: &cancellables)
     }
     
     func loadInitialData() {
@@ -284,7 +296,7 @@ class ContentViewModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var viewModel = ContentViewModel()
-    @StateObject private var permissionsManager = PermissionsManager()
+    @ObservedObject private var permissionsManager = PermissionsManager.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var isSettingsPresented = false
     @State private var searchText = ""
