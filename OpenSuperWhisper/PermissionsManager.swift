@@ -10,6 +10,10 @@ enum Permission {
 }
 
 class PermissionsManager: ObservableObject {
+    /// One instance for the whole app, so the main window and Settings don't
+    /// each run their own observers and polling.
+    static let shared = PermissionsManager()
+
     @Published var isMicrophonePermissionGranted = false
     @Published var isAccessibilityPermissionGranted = false
     @Published var isInputMonitoringPermissionGranted = false
@@ -24,20 +28,19 @@ class PermissionsManager: ObservableObject {
     // frames every second while the polling timer was active).
     private let checkQueue = DispatchQueue(label: "com.opensuperwhisper.permissions", qos: .utility)
     private var isCheckInFlight = false
-    /// Set when a check is requested while one is in flight: the in-flight
-    /// result may predate the change that triggered the request, so one more
-    /// check runs as soon as it finishes instead of the request being dropped.
+    /// A check requested while one is in flight runs once that one finishes,
+    /// since the in-flight result may predate the change.
     private var needsRecheck = false
+    /// Set once the AX trust list has changed while the app runs; from then on
+    /// AXIsProcessTrusted() may be stale (see `isAccessibilityTrusted`).
+    private var accessibilityListChanged = false
 
     private static let systemSettingsBundleIDs: Set<String> = [
         "com.apple.systempreferences", "com.apple.Settings",
     ]
-    /// While one of our windows is key: catches changes made by other means
-    /// (e.g. `tccutil`) without the user leaving the app.
+    /// Polling runs only while one of our windows is key, or while System
+    /// Settings is frontmost with one of our windows open; never when idle.
     private static let activePollInterval: TimeInterval = 1.0
-    /// While System Settings is frontmost and one of our windows is open, so a
-    /// toggle shows up in the permissions UI almost at once. Bounded to that
-    /// situation, so there is no polling at all when the app idles.
     private static let systemSettingsPollInterval: TimeInterval = 0.3
 
     private var permissionCheckTimer: Timer?
@@ -49,7 +52,7 @@ class PermissionsManager: ObservableObject {
     /// every millisecond of the main runloop there belongs to the animation.
     private var isIndicatorSessionActive = false
 
-    init() {
+    private init() {
         checkAllPermissions()
         setupObservers()
     }
@@ -70,9 +73,8 @@ class PermissionsManager: ObservableObject {
     private func setupObservers() {
         let center = NotificationCenter.default
 
-        // Returning to the app (typically from System Settings) or focusing one
-        // of its windows: re-check right away rather than on the next timer
-        // tick, then pick the polling mode for the new state.
+        // Check right away when the app or one of its windows comes forward
+        // (typically back from System Settings), then re-pick the polling mode.
         let refreshNames: [Notification.Name] = [
             NSApplication.didBecomeActiveNotification,
             NSApplication.didResignActiveNotification,
@@ -103,6 +105,7 @@ class PermissionsManager: ObservableObject {
             forName: .indicatorWindowDidHide, object: nil, queue: .main
         ) { [weak self] _ in
             self?.isIndicatorSessionActive = false
+            self?.checkAllPermissions()
             self?.updatePolling()
         })
 
@@ -114,12 +117,12 @@ class PermissionsManager: ObservableObject {
             self?.updatePolling()
         })
 
-        // Posted system-wide whenever the Accessibility (AX trust) list changes.
-        // tccd may not have committed the change yet when it arrives, so check
-        // once now and once shortly after.
+        // Posted whenever the AX trust list changes. tccd may not have committed
+        // the change yet, so check now and again shortly after.
         distributedObservers.append(DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main
         ) { [weak self] _ in
+            self?.accessibilityListChanged = true
             self?.checkAllPermissions()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.checkAllPermissions()
@@ -174,24 +177,28 @@ class PermissionsManager: ObservableObject {
     }
 
     private func checkAllPermissions() {
+        // Nothing may publish during the indicator animation; the indicator's
+        // hide handler checks again.
+        guard !isIndicatorSessionActive else { return }
         guard !isCheckInFlight else {
             needsRecheck = true
             return
         }
         isCheckInFlight = true
         needsRecheck = false
+        let listChanged = accessibilityListChanged
+        let lastAccessibility = isAccessibilityPermissionGranted
 
         checkQueue.async { [weak self] in
             let microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-            let accessibility = PermissionsManager.isAccessibilityTrustedLive()
+            let accessibility = PermissionsManager.isAccessibilityTrusted(
+                listChanged: listChanged, fallback: lastAccessibility)
             let inputMonitoring = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
 
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isCheckInFlight = false
-                // Publish only real changes: with fast polling, unconditional
-                // assignments would re-render observing views several times a
-                // second for nothing.
+                // Publish only changes, so polling doesn't re-render views.
                 if self.isMicrophonePermissionGranted != microphone {
                     self.isMicrophonePermissionGranted = microphone
                 }
@@ -211,29 +218,28 @@ class PermissionsManager: ObservableObject {
         }
     }
 
-    /// AXIsProcessTrusted() answers from a per-process cache that is refreshed
-    /// when the `com.apple.accessibility.api` notification arrives. That
-    /// notification is posted before tccd commits the change, so the refresh
-    /// often reads the previous value, and the cache then stays wrong until the
-    /// next change or an app restart: granting Accessibility while the app runs
-    /// left the UI saying "not granted" indefinitely. A real AX request is
-    /// checked against the current grant, so it picks up a grant within
-    /// milliseconds. (Revoking may not apply to a running process at all; macOS
-    /// says access lasts until the app quits.)
-    static func isAccessibilityTrustedLive() -> Bool {
+    /// AXIsProcessTrusted() reads a per-process cache that is refreshed when
+    /// the trust list changes, but before tccd commits the change, so after a
+    /// grant it can report "not trusted" until the app restarts. Until the list
+    /// has changed in this process the cache is accurate and is used as is.
+    /// After a change, a "not trusted" answer is confirmed with a real AX
+    /// request, which is checked against the current grant. Must not run on
+    /// the main thread.
+    private static func isAccessibilityTrusted(listChanged: Bool, fallback: Bool) -> Bool {
+        let cached = AXIsProcessTrusted()
+        if cached || !listChanged { return cached }
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.25)
         var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(
-            systemWide, kAXFocusedApplicationAttribute as CFString, &value)
-        switch error {
+        switch AXUIElementCopyAttributeValue(
+            systemWide, kAXFocusedApplicationAttribute as CFString, &value) {
         case .apiDisabled:
             return false
         case .success, .noValue, .attributeUnsupported:
             return true
         default:
-            // Timeout or other failure says nothing about trust.
-            return AXIsProcessTrusted()
+            // Timeout (e.g. a hung frontmost app) says nothing about trust.
+            return fallback
         }
     }
 
@@ -247,12 +253,7 @@ class PermissionsManager: ObservableObject {
     }
 
     func checkAccessibilityPermission() {
-        checkQueue.async { [weak self] in
-            let granted = PermissionsManager.isAccessibilityTrustedLive()
-            DispatchQueue.main.async {
-                self?.isAccessibilityPermissionGranted = granted
-            }
-        }
+        checkAllPermissions()
     }
 
     func checkInputMonitoringPermission() {
@@ -264,45 +265,53 @@ class PermissionsManager: ObservableObject {
         }
     }
 
+    // The request methods are called from buttons on the main thread; their
+    // TCC queries run on checkQueue so a tap never blocks the UI.
+
     func requestAccessibilityPermissionOrOpenSystemPreferences() {
-        if Self.isAccessibilityTrustedLive() {
-            isAccessibilityPermissionGranted = true
-        } else {
-            openSystemPreferences(for: .accessibility)
+        let listChanged = accessibilityListChanged
+        let fallback = isAccessibilityPermissionGranted
+        checkQueue.async { [weak self] in
+            let granted = PermissionsManager.isAccessibilityTrusted(listChanged: listChanged, fallback: fallback)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if granted {
+                    self.isAccessibilityPermissionGranted = true
+                } else {
+                    self.openSystemPreferences(for: .accessibility)
+                }
+            }
         }
     }
 
     /// Shows the system Input Monitoring prompt if it hasn't been decided yet,
     /// otherwise opens System Settings so the user can grant it manually.
     func requestInputMonitoringPermissionOrOpenSystemPreferences() {
-        switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
-        case kIOHIDAccessTypeGranted:
-            isInputMonitoringPermissionGranted = true
-        case kIOHIDAccessTypeUnknown:
-            let granted = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-            DispatchQueue.main.async { [weak self] in
-                self?.isInputMonitoringPermissionGranted = granted
+        checkQueue.async { [weak self] in
+            switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
+            case kIOHIDAccessTypeGranted:
+                DispatchQueue.main.async { self?.isInputMonitoringPermissionGranted = true }
+            case kIOHIDAccessTypeUnknown:
+                let granted = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+                DispatchQueue.main.async { self?.isInputMonitoringPermissionGranted = granted }
+            default:
+                self?.openSystemPreferences(for: .inputMonitoring)
             }
-        default:
-            openSystemPreferences(for: .inputMonitoring)
         }
     }
 
     func requestMicrophonePermissionOrOpenSystemPreferences() {
-
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-
-        switch status {
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                DispatchQueue.main.async {
-                    self?.isMicrophonePermissionGranted = granted
+        checkQueue.async { [weak self] in
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    DispatchQueue.main.async { self?.isMicrophonePermissionGranted = granted }
                 }
+            case .authorized:
+                DispatchQueue.main.async { self?.isMicrophonePermissionGranted = true }
+            default:
+                self?.openSystemPreferences(for: .microphone)
             }
-        case .authorized:
-            self.isMicrophonePermissionGranted = true
-        default:
-            openSystemPreferences(for: .microphone)
         }
     }
 
