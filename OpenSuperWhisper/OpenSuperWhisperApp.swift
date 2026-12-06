@@ -204,7 +204,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
     
     private func observeMicrophoneChanges() {
-        microphoneObserver = microphoneService.$availableMicrophones
+        // Rebuild on any change (device list, active mic, dock state);
+        // objectWillChange fires before the new values land, so hop to the
+        // next runloop turn and coalesce bursts (docking adds many devices).
+        microphoneObserver = microphoneService.objectWillChange
+            .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusBarMenu()
             }
@@ -244,7 +248,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         transcriptionLanguageItem.submenu = languageSubmenu
         menu.addItem(transcriptionLanguageItem)
         
-        // Listen for language preference changes
+        // Listen for language preference changes (the menu is rebuilt often,
+        // so drop the previous registration instead of stacking duplicates).
+        NotificationCenter.default.removeObserver(self, name: .appPreferencesLanguageChanged, object: nil)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(languagePreferenceChanged),
@@ -256,6 +262,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         
         let microphoneMenu = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
+        
+        let statusLine = NSMenuItem(title: microphoneService.selectionStatus, action: nil, keyEquivalent: "")
+        statusLine.isEnabled = false
+        submenu.addItem(statusLine)
+        if microphoneService.manualOverride != nil {
+            let backToAuto = NSMenuItem(title: "Back to Auto", action: #selector(backToAutoMicrophone), keyEquivalent: "")
+            backToAuto.target = self
+            submenu.addItem(backToAuto)
+        }
+        submenu.addItem(NSMenuItem.separator())
         
         let microphones = microphoneService.availableMicrophones
         let currentMic = microphoneService.currentMicrophone
@@ -305,6 +321,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         
+        submenu.addItem(NSMenuItem.separator())
+        let editProfiles = NSMenuItem(title: "Edit Mic Profiles…", action: #selector(editMicrophoneProfiles), keyEquivalent: "")
+        editProfiles.target = self
+        submenu.addItem(editProfiles)
+        
         microphoneMenu.submenu = submenu
         menu.addItem(microphoneMenu)
         
@@ -318,6 +339,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard let device = sender.representedObject as? MicrophoneService.AudioDevice else { return }
         microphoneService.selectMicrophone(device)
         updateStatusBarMenu()
+    }
+    
+    @objc private func backToAutoMicrophone() {
+        microphoneService.clearManualOverride()
+        updateStatusBarMenu()
+    }
+    
+    @objc private func editMicrophoneProfiles() {
+        MicProfilesWindow.show()
     }
     
     @objc private func statusBarButtonClicked(_ sender: Any) {

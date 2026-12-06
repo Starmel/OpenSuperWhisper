@@ -102,6 +102,11 @@ final class AppPreferences {
     @OptionalUserDefault(key: "selectedMicrophoneData")
     var selectedMicrophoneData: Data?
     
+    /// Ordered microphone profiles (JSON). `selectedMicrophoneData` holds the
+    /// fallback mic used when no profile matches.
+    @OptionalUserDefault(key: "micProfilesData")
+    var micProfilesData: Data?
+    
     @UserDefault(key: "modifierOnlyHotkey", defaultValue: "none")
     var modifierOnlyHotkey: String
     
