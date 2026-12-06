@@ -24,99 +24,162 @@ class PermissionsManager: ObservableObject {
     // frames every second while the polling timer was active).
     private let checkQueue = DispatchQueue(label: "com.opensuperwhisper.permissions", qos: .utility)
     private var isCheckInFlight = false
+    /// Set when a check is requested while one is in flight: the in-flight
+    /// result may predate the change that triggered the request, so one more
+    /// check runs as soon as it finishes instead of the request being dropped.
+    private var needsRecheck = false
+
+    private static let systemSettingsBundleIDs: Set<String> = [
+        "com.apple.systempreferences", "com.apple.Settings",
+    ]
+    /// While one of our windows is key: catches changes made by other means
+    /// (e.g. `tccutil`) without the user leaving the app.
+    private static let activePollInterval: TimeInterval = 1.0
+    /// While System Settings is frontmost and one of our windows is open, so a
+    /// toggle shows up in the permissions UI almost at once. Bounded to that
+    /// situation, so there is no polling at all when the app idles.
+    private static let systemSettingsPollInterval: TimeInterval = 0.3
 
     private var permissionCheckTimer: Timer?
+    private var permissionCheckInterval: TimeInterval?
     private var windowObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
     /// Polling is paused for the whole indicator session (prepare → hidden):
     /// every millisecond of the main runloop there belongs to the animation.
     private var isIndicatorSessionActive = false
 
     init() {
         checkAllPermissions()
-
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(accessibilityPermissionChanged),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil
-        )
-
-        setupWindowObservers()
+        setupObservers()
     }
 
     deinit {
         stopPermissionChecking()
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
         for observer in windowObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        for observer in distributedObservers {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
     }
 
-    private func setupWindowObservers() {
-        let showObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didBecomeKeyNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.startPermissionChecking()
+    private func setupObservers() {
+        let center = NotificationCenter.default
+
+        // Returning to the app (typically from System Settings) or focusing one
+        // of its windows: re-check right away rather than on the next timer
+        // tick, then pick the polling mode for the new state.
+        let refreshNames: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.willCloseNotification,
+        ]
+        for name in refreshNames {
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let self = self else { return }
+                if note.name == NSApplication.didBecomeActiveNotification
+                    || note.name == NSWindow.didBecomeKeyNotification {
+                    self.checkAllPermissions()
+                }
+                // Key/visibility state settles after these notifications are
+                // delivered (willClose fires before the window is gone).
+                DispatchQueue.main.async { self.updatePolling() }
+            })
         }
 
-        let closeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.stopPermissionChecking()
-        }
-
-        let hideObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.stopPermissionChecking()
-        }
-
-        let indicatorShowObserver = NotificationCenter.default.addObserver(
-            forName: .indicatorWindowWillShow,
-            object: nil,
-            queue: .main
+        windowObservers.append(center.addObserver(
+            forName: .indicatorWindowWillShow, object: nil, queue: .main
         ) { [weak self] _ in
             self?.isIndicatorSessionActive = true
-        }
-
-        let indicatorHideObserver = NotificationCenter.default.addObserver(
-            forName: .indicatorWindowDidHide,
-            object: nil,
-            queue: .main
+            self?.updatePolling()
+        })
+        windowObservers.append(center.addObserver(
+            forName: .indicatorWindowDidHide, object: nil, queue: .main
         ) { [weak self] _ in
             self?.isIndicatorSessionActive = false
+            self?.updatePolling()
+        })
+
+        // Which app is frontmost decides whether the System Settings fast
+        // polling runs.
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updatePolling()
+        })
+
+        // Posted system-wide whenever the Accessibility (AX trust) list changes.
+        // tccd may not have committed the change yet when it arrives, so check
+        // once now and once shortly after.
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.checkAllPermissions()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.checkAllPermissions()
+            }
+        })
+
+        updatePolling()
+    }
+
+    /// The polling interval the current state calls for, or nil for none.
+    private func desiredPollInterval() -> TimeInterval? {
+        if isIndicatorSessionActive { return nil }
+        if NSApp.isActive && NSApp.keyWindow != nil {
+            return Self.activePollInterval
         }
+        if let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           Self.systemSettingsBundleIDs.contains(frontmost),
+           hasOpenAppWindow() {
+            return Self.systemSettingsPollInterval
+        }
+        return nil
+    }
 
-        windowObservers = [showObserver, closeObserver, hideObserver,
-                           indicatorShowObserver, indicatorHideObserver]
-
-        if let window = NSApplication.shared.mainWindow, window.isKeyWindow {
-            startPermissionChecking()
+    /// A regular window of ours (main or settings) is on screen — not the
+    /// recording indicator panel.
+    private func hasOpenAppWindow() -> Bool {
+        NSApp.windows.contains { window in
+            window.isVisible && !window.isMiniaturized && !(window is NSPanel)
+                && window.styleMask.contains(.titled)
         }
     }
 
-    private func startPermissionChecking() {
-        guard permissionCheckTimer == nil else { return }
-        permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+    private func updatePolling() {
+        let interval = desiredPollInterval()
+        guard interval != permissionCheckInterval else { return }
+        stopPermissionChecking()
+        guard let interval = interval else { return }
+        permissionCheckInterval = interval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self = self, !self.isIndicatorSessionActive else { return }
             self.checkAllPermissions()
         }
+        timer.tolerance = interval * 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        permissionCheckTimer = timer
     }
 
     private func stopPermissionChecking() {
         permissionCheckTimer?.invalidate()
         permissionCheckTimer = nil
+        permissionCheckInterval = nil
     }
 
     private func checkAllPermissions() {
-        guard !isCheckInFlight else { return }
+        guard !isCheckInFlight else {
+            needsRecheck = true
+            return
+        }
         isCheckInFlight = true
+        needsRecheck = false
 
         checkQueue.async { [weak self] in
             let microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -126,10 +189,24 @@ class PermissionsManager: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isCheckInFlight = false
-                self.isMicrophonePermissionGranted = microphone
-                self.isAccessibilityPermissionGranted = accessibility
-                self.isInputMonitoringPermissionGranted = inputMonitoring
-                self.hasCompletedInitialCheck = true
+                // Publish only real changes: with fast polling, unconditional
+                // assignments would re-render observing views several times a
+                // second for nothing.
+                if self.isMicrophonePermissionGranted != microphone {
+                    self.isMicrophonePermissionGranted = microphone
+                }
+                if self.isAccessibilityPermissionGranted != accessibility {
+                    self.isAccessibilityPermissionGranted = accessibility
+                }
+                if self.isInputMonitoringPermissionGranted != inputMonitoring {
+                    self.isInputMonitoringPermissionGranted = inputMonitoring
+                }
+                if !self.hasCompletedInitialCheck {
+                    self.hasCompletedInitialCheck = true
+                }
+                if self.needsRecheck {
+                    self.checkAllPermissions()
+                }
             }
         }
     }
@@ -201,10 +278,6 @@ class PermissionsManager: ObservableObject {
         default:
             openSystemPreferences(for: .microphone)
         }
-    }
-
-    @objc private func accessibilityPermissionChanged() {
-        checkAccessibilityPermission()
     }
 
     func openSystemPreferences(for permission: Permission) {

@@ -64,6 +64,20 @@ class ContentViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // The views read these through nested ObservableObjects, whose changes
+        // do not re-render views observing this view model. Forward just the
+        // flags the UI uses (not progress, which ticks during transcription);
+        // otherwise e.g. the "Loading Whisper Model..." overlay only cleared
+        // when some unrelated published value happened to change.
+        Publishers.Merge3(
+            transcriptionService.$isLoading.removeDuplicates(),
+            transcriptionService.$isTranscribing.removeDuplicates(),
+            transcriptionQueue.$isProcessing.removeDuplicates()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in self?.objectWillChange.send() }
+        .store(in: &cancellables)
     }
     
     func loadInitialData() {
