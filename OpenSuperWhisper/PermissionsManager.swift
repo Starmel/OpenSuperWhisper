@@ -219,15 +219,13 @@ class PermissionsManager: ObservableObject {
     }
 
     /// AXIsProcessTrusted() reads a per-process cache that is refreshed when
-    /// the trust list changes, but before tccd commits the change, so after a
-    /// grant it can report "not trusted" until the app restarts. Until the list
-    /// has changed in this process the cache is accurate and is used as is.
-    /// After a change, a "not trusted" answer is confirmed with a real AX
-    /// request, which is checked against the current grant. Must not run on
-    /// the main thread.
+    /// the trust list changes, but before tccd commits the change, so it can
+    /// stay one change behind until the app restarts. Until the list has
+    /// changed in this process the cache is accurate; after that, ask with a
+    /// real AX request, which is checked against the current grant. Must not
+    /// run on the main thread.
     private static func isAccessibilityTrusted(listChanged: Bool, fallback: Bool) -> Bool {
-        let cached = AXIsProcessTrusted()
-        if cached || !listChanged { return cached }
+        guard listChanged else { return AXIsProcessTrusted() }
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.25)
         var value: CFTypeRef?
