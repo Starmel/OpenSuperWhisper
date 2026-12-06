@@ -183,7 +183,7 @@ class PermissionsManager: ObservableObject {
 
         checkQueue.async { [weak self] in
             let microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-            let accessibility = AXIsProcessTrusted()
+            let accessibility = PermissionsManager.isAccessibilityTrustedLive()
             let inputMonitoring = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
 
             DispatchQueue.main.async {
@@ -211,6 +211,32 @@ class PermissionsManager: ObservableObject {
         }
     }
 
+    /// AXIsProcessTrusted() answers from a per-process cache that is refreshed
+    /// when the `com.apple.accessibility.api` notification arrives. That
+    /// notification is posted before tccd commits the change, so the refresh
+    /// often reads the previous value, and the cache then stays wrong until the
+    /// next change or an app restart: granting Accessibility while the app runs
+    /// left the UI saying "not granted" indefinitely. A real AX request is
+    /// checked against the current grant, so it picks up a grant within
+    /// milliseconds. (Revoking may not apply to a running process at all; macOS
+    /// says access lasts until the app quits.)
+    static func isAccessibilityTrustedLive() -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.25)
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(
+            systemWide, kAXFocusedApplicationAttribute as CFString, &value)
+        switch error {
+        case .apiDisabled:
+            return false
+        case .success, .noValue, .attributeUnsupported:
+            return true
+        default:
+            // Timeout or other failure says nothing about trust.
+            return AXIsProcessTrusted()
+        }
+    }
+
     func checkMicrophonePermission() {
         checkQueue.async { [weak self] in
             let granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -222,7 +248,7 @@ class PermissionsManager: ObservableObject {
 
     func checkAccessibilityPermission() {
         checkQueue.async { [weak self] in
-            let granted = AXIsProcessTrusted()
+            let granted = PermissionsManager.isAccessibilityTrustedLive()
             DispatchQueue.main.async {
                 self?.isAccessibilityPermissionGranted = granted
             }
@@ -239,7 +265,7 @@ class PermissionsManager: ObservableObject {
     }
 
     func requestAccessibilityPermissionOrOpenSystemPreferences() {
-        if AXIsProcessTrusted() {
+        if Self.isAccessibilityTrustedLive() {
             isAccessibilityPermissionGranted = true
         } else {
             openSystemPreferences(for: .accessibility)
