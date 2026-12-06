@@ -1539,13 +1539,10 @@ final class NoMicrophoneGuardTests: XCTestCase {
     /// duration of `body`, restoring the previous state afterwards.
     private func withNoMicrophone(_ body: () -> Void) {
         let service = MicrophoneService.shared
-        let savedSelected = service.selectedMicrophone
         let savedCurrent = service.currentMicrophone
 
-        service.selectedMicrophone = nil
         service.currentMicrophone = nil
         defer {
-            service.selectedMicrophone = savedSelected
             service.currentMicrophone = savedCurrent
         }
 
