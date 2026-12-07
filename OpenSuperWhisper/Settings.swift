@@ -17,6 +17,13 @@ class SettingsViewModel: ObservableObject {
                 initializeFluidAudioModels()
             }
             resetLanguageIfUnsupported()
+            // Loading Parakeet downloads its model when it is missing. Never
+            // start that ~480 MB download behind the user's back (dropping the
+            // working engine meanwhile): the row offers "Download", and the
+            // engine is loaded when that download finishes.
+            if selectedEngine == "fluidaudio", !isFluidAudioModelDownloaded(version: fluidAudioModelVersion) {
+                return
+            }
             Task { @MainActor in
                 TranscriptionService.shared.reloadEngine()
             }
@@ -40,9 +47,25 @@ class SettingsViewModel: ObservableObject {
         LanguageUtil.supportedLanguages(engine: selectedEngine, fluidAudioModelVersion: fluidAudioModelVersion)
     }
     
+    private static let languageBeforeEngineSwitchKey = "languageBeforeEngineSwitch"
+
     private func resetLanguageIfUnsupported() {
+        let defaults = UserDefaults.standard
         if !supportedLanguages.contains(selectedLanguage) {
+            // Remember what the engine switch is about to overwrite.
+            if defaults.string(forKey: Self.languageBeforeEngineSwitchKey) == nil {
+                defaults.set(selectedLanguage, forKey: Self.languageBeforeEngineSwitchKey)
+            }
             selectedLanguage = LanguageUtil.fallbackLanguage(engine: selectedEngine)
+        } else if let previous = defaults.string(forKey: Self.languageBeforeEngineSwitchKey),
+                  supportedLanguages.contains(previous) {
+            // Back on an engine that supports it: restore the user's choice.
+            defaults.removeObject(forKey: Self.languageBeforeEngineSwitchKey)
+            if selectedLanguage == previous {
+                NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
+            } else {
+                selectedLanguage = previous
+            }
         } else {
             NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
         }
@@ -290,11 +313,23 @@ class SettingsViewModel: ObservableObject {
         initializeDownloadableModels()
     }
     
+    /// The view model that currently runs a model download. The download task
+    /// keeps it alive after the Settings sheet is closed; reopening Settings
+    /// picks it up again instead of showing an idle "Download" button next to
+    /// an invisible transfer.
+    private static weak var downloading: SettingsViewModel?
+
+    static func current() -> SettingsViewModel {
+        if let active = downloading, active.isDownloading { return active }
+        return SettingsViewModel()
+    }
+
     @MainActor
     func downloadModel(_ model: SettingsDownloadableModel) async throws {
         guard !isDownloading else { return }
         try DiskSpaceUtil.ensureEnoughFreeSpaceForModelDownload()
         
+        Self.downloading = self
         isDownloading = true
         downloadingModelName = model.name
         downloadProgress = 0.0
@@ -312,6 +347,9 @@ class SettingsViewModel: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self = self, self.downloadID == id, !Task.isCancelled else { return }
                         guard let task = self.downloadTask, !task.isCancelled else { return }
+                        // URLSession reports far more often than the bar can
+                        // show; each publish re-evaluates the settings view.
+                        guard progress >= 1.0 || progress - self.downloadProgress >= 0.005 else { return }
                         
                         self.downloadProgress = progress
                         if let index = self.downloadableModels.firstIndex(where: { $0.name == model.name }) {
@@ -404,6 +442,7 @@ class SettingsViewModel: ObservableObject {
         guard !isDownloading else { return }
         try DiskSpaceUtil.ensureEnoughFreeSpaceForModelDownload()
         
+        Self.downloading = self
         isDownloading = true
         downloadingModelName = model.name
         downloadProgress = 0.0
@@ -685,7 +724,7 @@ struct Settings {
 }
 
 struct SettingsView: View {
-    @StateObject private var viewModel = SettingsViewModel()
+    @StateObject private var viewModel = SettingsViewModel.current()
     @StateObject private var permissionsManager = PermissionsManager()
     @Environment(\.dismiss) var dismiss
     @State private var isRecordingNewShortcut = false

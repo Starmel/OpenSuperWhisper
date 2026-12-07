@@ -145,6 +145,12 @@ class RecordingStore: ObservableObject {
             }
         }
         
+        // A b-tree index cannot serve the `LIKE '%query%'` search, yet it kept
+        // a second copy of every transcription inside the database file.
+        migrator.registerMigration("v3_drop_transcription_index") { db in
+            try db.execute(sql: "DROP INDEX IF EXISTS recordings_on_transcription")
+        }
+        
         try migrator.migrate(dbQueue)
     }
     
@@ -500,23 +506,38 @@ class RecordingStore: ObservableObject {
         }
     }
 
+    /// SQLite's LIKE and NOCASE fold case for ASCII only, so "привет" did not
+    /// find "Привет". Both sides are lowercased in Swift instead.
+    private nonisolated static let foldFunction = DatabaseFunction("OSW_FOLD", argumentCount: 1, pure: true) { values in
+        String.fromDatabaseValue(values[0])?.lowercased()
+    }
+
+    /// The user's text is matched literally: `%` and `_` are not wildcards.
+    nonisolated static func likePattern(for query: String) -> String {
+        var escaped = ""
+        for character in query.lowercased() {
+            if character == "\\" || character == "%" || character == "_" { escaped.append("\\") }
+            escaped.append(character)
+        }
+        return "%\(escaped)%"
+    }
+
+    private nonisolated static func searchRequest(_ db: Database, query: String) -> QueryInterfaceRequest<Recording> {
+        db.add(function: foldFunction)
+        return Recording
+            .filter(sql: "OSW_FOLD(transcription) LIKE ? ESCAPE '\\'", arguments: [likePattern(for: query)])
+            .order(Recording.Columns.timestamp.desc)
+    }
+
     func searchRecordings(query: String) throws -> [Recording] {
         return try database().read { db in
-            try Recording
-                .filter(Recording.Columns.transcription.like("%\(query)%").collating(.nocase))
-                .order(Recording.Columns.timestamp.desc)
-                .limit(100)
-                .fetchAll(db)
+            try Self.searchRequest(db, query: query).limit(100).fetchAll(db)
         }
     }
     
     nonisolated func searchRecordingsAsync(query: String, limit: Int = 100, offset: Int = 0) async throws -> [Recording] {
         return try await database().read { db in
-            try Recording
-                .filter(Recording.Columns.transcription.like("%\(query)%").collating(.nocase))
-                .order(Recording.Columns.timestamp.desc)
-                .limit(limit, offset: offset)
-                .fetchAll(db)
+            try Self.searchRequest(db, query: query).limit(limit, offset: offset).fetchAll(db)
         }
     }
 }

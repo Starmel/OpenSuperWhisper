@@ -66,7 +66,11 @@ class IndicatorViewModel: ObservableObject {
             .sink { [weak self] failure in
                 guard let self, self.recordingSessionID == failure.sessionID else { return }
                 self.resetAfterRecordingFailure()
-                AppErrorCenter.shared.report("Recording failed", message: failure.message)
+                if failure.needsMicrophoneAccess {
+                    AppErrorCenter.shared.reportMicrophoneAccessNeeded()
+                } else {
+                    AppErrorCenter.shared.report("Recording failed", message: failure.message)
+                }
             }
             .store(in: &cancellables)
 
@@ -128,15 +132,17 @@ class IndicatorViewModel: ObservableObject {
     }
 
     func startRecording() {
-        if isTranscriptionBusy {
-            showBusyMessage()
+        // getActiveMicrophone() only reads the cached currentMicrophone, so
+        // this guard costs no CoreAudio HAL round-trip on the main thread.
+        // Checked first: "busy" would be a misleading answer when recording
+        // is impossible anyway.
+        guard MicrophoneService.shared.getActiveMicrophone() != nil else {
+            showAutoDismissingMessage(.noMicrophone)
             return
         }
 
-        // getActiveMicrophone() only reads the cached currentMicrophone, so
-        // this guard costs no CoreAudio HAL round-trip on the main thread.
-        guard MicrophoneService.shared.getActiveMicrophone() != nil else {
-            showAutoDismissingMessage(.noMicrophone)
+        if isTranscriptionBusy {
+            showBusyMessage()
             return
         }
         

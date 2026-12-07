@@ -145,22 +145,26 @@ class AudioRecorder: NSObject, ObservableObject {
         // block the main thread right when the indicator appear animation
         // starts, so the whole start sequence runs on the work queue.
         let playSound = AppPreferences.shared.playSoundOnRecordStart
+        // MicrophoneService state is mutated on the main thread; take the
+        // cached device here (callers are on main) instead of on the queue.
+        let selectedMic = MicrophoneService.shared.getActiveMicrophone()
         workQueue.async {
             guard self.recordingSession == nil else { return }
-            guard let activeMic = MicrophoneService.shared.getActiveMicrophone() else {
+            guard let activeMic = selectedMic else {
                 self.failStart(sessionID: sessionID, message: "No audio input is available.")
                 return
             }
             
             guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-                self.failStart(sessionID: sessionID, message: "Microphone access is not granted. Enable it in System Settings.")
+                self.failStart(sessionID: sessionID, message: "Microphone access is not granted. Enable it in System Settings.", needsMicrophoneAccess: true)
                 return
             }
             if playSound {
                 self.playNotificationSound()
             }
             
-            let requiresConnection = MicrophoneService.shared.isActiveMicrophoneRequiresConnection()
+            let requiresConnection = MicrophoneService.shared.isBluetoothMicrophone(activeMic)
+                || MicrophoneService.shared.isContinuityMicrophone(activeMic)
             self.updateRecordingState(isRecording: false, isConnecting: requiresConnection)
             self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID)
         }
@@ -201,11 +205,11 @@ class AudioRecorder: NSObject, ObservableObject {
         }
     }
 
-    private func failStart(sessionID: UUID, message: String) {
+    private func failStart(sessionID: UUID, message: String, needsMicrophoneAccess: Bool = false) {
         DispatchQueue.main.async {
             self.isRecording = false
             self.isConnecting = false
-            self.startFailure = RecordingStartFailure(sessionID: sessionID, message: message)
+            self.startFailure = RecordingStartFailure(sessionID: sessionID, message: message, needsMicrophoneAccess: needsMicrophoneAccess)
         }
     }
 
@@ -245,8 +249,11 @@ class AudioRecorder: NSObject, ObservableObject {
     }
     
     func cancelRecording() {
-        workQueue.sync {
-            _ = performStop(discard: true)
+        // Stopping the capture session blocks, and a start still in flight on
+        // this queue (Bluetooth connect) can take seconds: never wait for it
+        // on the caller's (main) thread. The queue keeps start/stop ordered.
+        workQueue.async {
+            _ = self.performStop(discard: true)
         }
     }
     

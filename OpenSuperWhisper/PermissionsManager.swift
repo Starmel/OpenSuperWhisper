@@ -144,10 +144,17 @@ class PermissionsManager: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isCheckInFlight = false
-                self.isMicrophonePermissionGranted = microphone
-                self.isAccessibilityPermissionGranted = accessibility
-                self.isInputMonitoringPermissionGranted = inputMonitoring
-                self.hasCompletedInitialCheck = true
+                // @Published notifies on every assignment, even of an equal
+                // value; this runs once a second while a window is key.
+                if self.isMicrophonePermissionGranted != microphone { self.isMicrophonePermissionGranted = microphone }
+                if self.isAccessibilityPermissionGranted != accessibility { self.isAccessibilityPermissionGranted = accessibility }
+                if self.isInputMonitoringPermissionGranted != inputMonitoring { self.isInputMonitoringPermissionGranted = inputMonitoring }
+                // The didSet hooks only fire on a change; a permission that is
+                // missing from the very first check must still open the setup.
+                if (!microphone || !accessibility) && !self.isPermissionSetupPresented {
+                    self.isPermissionSetupPresented = true
+                }
+                if !self.hasCompletedInitialCheck { self.hasCompletedInitialCheck = true }
             }
         }
     }

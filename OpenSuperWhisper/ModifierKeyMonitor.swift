@@ -120,13 +120,18 @@ class ModifierKeyMonitor {
     
     var onKeyDown: (() -> Void)?
     var onKeyUp: (() -> Void)?
+    /// A regular key was pressed while the modifier is held: the press is a
+    /// keyboard shortcut (⌘C), not a recording trigger.
+    var onChord: (() -> Void)?
+    private var chordReported = false
     
     init(modifierKey: ModifierKey = .none) { selectedModifierKey = modifierKey }
     
-    func start(modifierKey: ModifierKey) {
+    @discardableResult
+    func start(modifierKey: ModifierKey) -> Bool {
         guard modifierKey != .none else {
             stop()
-            return
+            return false
         }
         
         stop()
@@ -134,7 +139,10 @@ class ModifierKeyMonitor {
         selectedModifierKey = modifierKey
         isModifierPressed = false
         
-        let eventMask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        let eventMask = CGEventMask(
+            (1 << CGEventType.flagsChanged.rawValue) |
+            (1 << CGEventType.keyDown.rawValue)
+        )
         
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -153,13 +161,17 @@ class ModifierKeyMonitor {
                     return Unmanaged.passUnretained(event)
                 }
                 
-                monitor.handleFlagsChanged(event: event)
+                if type == .keyDown {
+                    monitor.handleKeyDown()
+                } else {
+                    monitor.handleFlagsChanged(event: event)
+                }
                 return Unmanaged.passUnretained(event)
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
             print("ModifierKeyMonitor: Failed to create event tap. Check accessibility permissions.")
-            return
+            return false
         }
         
         eventTap = tap
@@ -170,6 +182,7 @@ class ModifierKeyMonitor {
             CGEvent.tapEnable(tap: tap, enable: true)
             print("ModifierKeyMonitor: Started monitoring for \(modifierKey.displayName)")
         }
+        return true
     }
     
     func stop() {
@@ -202,7 +215,13 @@ class ModifierKeyMonitor {
         let isPressed = flags.contains(cgFlag)
         
         if isPressed && !isModifierPressed {
+            // Joining modifiers that are already held (⇧ then ⌘) completes a
+            // shortcut; it is not a press of the trigger on its own.
+            let others = flags.intersection([.maskCommand, .maskAlternate, .maskShift, .maskControl])
+                .subtracting(selectedModifierKey.cgEventFlag)
+            guard others.isEmpty else { return }
             isModifierPressed = true
+            chordReported = false
             DispatchQueue.main.async {
                 self.onKeyDown?()
             }
@@ -211,6 +230,14 @@ class ModifierKeyMonitor {
             DispatchQueue.main.async {
                 self.onKeyUp?()
             }
+        }
+    }
+    
+    func handleKeyDown() {
+        guard isModifierPressed, !chordReported else { return }
+        chordReported = true
+        DispatchQueue.main.async {
+            self.onChord?()
         }
     }
     

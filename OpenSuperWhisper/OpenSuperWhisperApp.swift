@@ -217,7 +217,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
     }
     
     private func observeMicrophoneChanges() {
+        // @Published emits in willSet, and currentMicrophone is updated right
+        // after the list: rebuild on the next main-queue turn to read both.
         microphoneObserver = microphoneService.$availableMicrophones
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusBarMenu()
             }
@@ -238,6 +241,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
             button.action = #selector(statusBarButtonClicked(_:))
             button.target = self
         }
+        
+        // Registered once here: the menu is rebuilt on every microphone
+        // change, and registering there stacked up duplicate observers.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(languagePreferenceChanged),
+            name: .appPreferencesLanguageChanged,
+            object: nil
+        )
         
         updateStatusBarMenu()
     }
@@ -263,14 +275,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         copyItem.isHidden = true
         copyTranscriptionItem = copyItem
         menu.addItem(copyItem)
-        
-        // Listen for language preference changes
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(languagePreferenceChanged),
-            name: .appPreferencesLanguageChanged,
-            object: nil
-        )
         
         menu.addItem(NSMenuItem.separator())
         

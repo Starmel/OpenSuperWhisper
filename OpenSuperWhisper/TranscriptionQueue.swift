@@ -277,9 +277,14 @@ class TranscriptionQueue: ObservableObject {
                     )
 
                     if sourceURL.path != finalURL.path {
-                        // Our own temp recordings are moved (no disk duplication);
-                        // user-provided files must stay in place, so they are copied.
-                        if sourceURL.path.hasPrefix(AudioRecorder.temporaryRecordingsDirectory.path) {
+                        let isTemporary = sourceURL.path.hasPrefix(AudioRecorder.temporaryRecordingsDirectory.path)
+                        if FileManager.default.fileExists(atPath: finalURL.path) {
+                            // Regeneration from the original file: the audio was
+                            // already stored by the first transcription.
+                            if isTemporary { try? FileManager.default.removeItem(at: sourceURL) }
+                        } else if isTemporary {
+                            // Our own temp recordings are moved (no disk duplication);
+                            // user-provided files must stay in place, so they are copied.
                             try FileManager.default.moveItem(at: sourceURL, to: finalURL)
                         } else {
                             try FileManager.default.copyItem(at: sourceURL, to: finalURL)

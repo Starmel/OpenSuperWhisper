@@ -526,6 +526,13 @@ struct OnboardingView: View {
     }
 
     private func handleContinueButtonTap() {
+        // The service was created at launch, before any model was chosen:
+        // persist the highlighted model (it may have been preselected without
+        // a tap) and load it, otherwise dictation fails until restart.
+        if let model = viewModel.unifiedModels.first(where: { $0.id == viewModel.selectedModelId }) {
+            viewModel.selectModel(model)
+        }
+        TranscriptionService.shared.reloadEngine()
         appState.hasCompletedOnboarding = true
     }
 }

@@ -9,6 +9,14 @@ final class AppErrorCenter: ObservableObject {
     }
     static let shared = AppErrorCenter()
     @Published var issue: Issue?
+    /// Recording could not start because microphone access is off. Shown as a
+    /// dedicated prompt (with a shortcut to System Settings) instead of a
+    /// generic error alert; it dismisses itself once access is granted.
+    @Published var needsMicrophoneAccess = false
+
+    func reportMicrophoneAccessNeeded() {
+        needsMicrophoneAccess = true
+    }
 
     func report(_ title: String, error: Error) {
         report(title, message: error.localizedDescription)
@@ -22,4 +30,5 @@ final class AppErrorCenter: ObservableObject {
 struct RecordingStartFailure {
     let sessionID: UUID
     let message: String
+    var needsMicrophoneAccess = false
 }

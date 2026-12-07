@@ -51,9 +51,27 @@ class ContentViewModel: ObservableObject {
             .sink { [weak self] failure in
                 guard let self, self.recordingSessionID == failure.sessionID else { return }
                 self.resetAfterRecordingFailure()
-                AppErrorCenter.shared.report("Recording failed", message: failure.message)
+                if failure.needsMicrophoneAccess {
+                    AppErrorCenter.shared.reportMicrophoneAccessNeeded()
+                } else {
+                    AppErrorCenter.shared.report("Recording failed", message: failure.message)
+                }
             }
             .store(in: &cancellables)
+
+        // The view reads these through nested objects, which SwiftUI does not
+        // observe; forward exactly the changes the UI depends on.
+        Publishers.MergeMany(
+            transcriptionService.$isLoading.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            transcriptionService.$isTranscribing.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            transcriptionQueue.$isProcessing.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            microphoneService.$availableMicrophones.map { _ in () }.eraseToAnyPublisher(),
+            microphoneService.$currentMicrophone.map { _ in () }.eraseToAnyPublisher()
+        )
+        .dropFirst(5)
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in self?.objectWillChange.send() }
+        .store(in: &cancellables)
 
         recorder.$isConnecting
             .receive(on: RunLoop.main)
@@ -64,6 +82,10 @@ class ContentViewModel: ObservableObject {
                     self.stopBlinking()
                     self.stopDurationTimer()
                     self.recordingDuration = 0
+                } else if !isConnecting && !self.recorder.isConnecting && !self.recorder.isRecording && self.state == .connecting {
+                    // The session ended (cancel, stop or failure) before the
+                    // microphone finished connecting.
+                    self.state = .idle
                 }
             }
             .store(in: &cancellables)
@@ -88,6 +110,48 @@ class ContentViewModel: ObservableObject {
     
     func loadInitialData() {
         search(query: "")
+    }
+
+    /// Reloads what is currently shown after the store changed: same query,
+    /// same number of loaded pages, and the old rows stay on screen until the
+    /// new ones arrive (no empty-state flash, no scroll jump).
+    func refresh() {
+        guard currentPage > 0 else {
+            if pageTask == nil { loadMore() }
+            return
+        }
+        pageTask?.cancel()
+        isLoadingMore = true
+        loadingError = nil
+        let id = UUID()
+        pageRequestID = id
+        let query = currentSearchQuery
+        let pages = currentPage
+        let limit = pages * pageSize
+        pageTask = Task {
+            defer {
+                if pageRequestID == id {
+                    isLoadingMore = false
+                    pageTask = nil
+                }
+            }
+            do {
+                var result = try await fetchPage(query, limit, 0)
+                try Task.checkCancellation()
+                guard pageRequestID == id else { return }
+                // isRegeneration lives only in memory; carry it over.
+                let regenerating = Set(recordings.filter(\.isRegeneration).map(\.id))
+                for index in result.indices where regenerating.contains(result[index].id) {
+                    result[index].isRegeneration = true
+                }
+                recordings = result
+                canLoadMore = result.count == limit
+                currentPage = pages
+            } catch {
+                guard pageRequestID == id, !Task.isCancelled else { return }
+                loadingError = error.localizedDescription
+            }
+        }
     }
 
     func loadMore() {
@@ -643,7 +707,7 @@ struct ContentView: View {
             )
         }
         .onReceive(NotificationCenter.default.publisher(for: RecordingStore.recordingsDidUpdateNotification)) { _ in
-            viewModel.loadInitialData()
+            viewModel.refresh()
         }
         .overlay {
             let isPermissionsGranted = permissionsManager.hasRequiredPermissions
@@ -666,6 +730,12 @@ struct ContentView: View {
             Alert(title: Text(issue.title), message: Text(issue.message), dismissButton: .default(Text("OK")))
         }
         .onReceive(errors.$issue.compactMap { $0 }) { _ in
+            (NSApplication.shared.delegate as? AppDelegate)?.showMainWindow()
+        }
+        .sheet(isPresented: $errors.needsMicrophoneAccess) {
+            MicrophoneAccessView()
+        }
+        .onReceive(errors.$needsMicrophoneAccess.filter { $0 }) { _ in
             (NSApplication.shared.delegate as? AppDelegate)?.showMainWindow()
         }
         .onReceive(viewModel.$loadingError.compactMap { $0 }) { message in

@@ -2,7 +2,17 @@ import Foundation
 
 @MainActor
 class TranscriptionService: ObservableObject {
-    static let shared = TranscriptionService()
+    /// Under XCTest the app is only a host process: it must not load the
+    /// user's model. XCTest ends the host with exit() and never asks the app
+    /// to terminate, so shutdown() is skipped and ggml's Metal teardown aborts
+    /// on the still-loaded model — a crash report for every test host. Tests
+    /// that need an engine create their own service or engine.
+    static let shared: TranscriptionService = {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return TranscriptionService(deferEngineLoading: ())
+        }
+        return TranscriptionService()
+    }()
     
     @Published private(set) var isTranscribing = false
     @Published private(set) var transcribedText = ""
@@ -113,6 +123,10 @@ class TranscriptionService: ObservableObject {
     init(selection: EngineSelection = .current, engineLoader: @escaping (EngineSelection) async throws -> TranscriptionEngine = TranscriptionService.makeEngine) {
         self.engineLoader = engineLoader
         loadEngine(selection: selection)
+    }
+
+    private init(deferEngineLoading: Void) {
+        engineLoader = Self.makeEngine
     }
 
     init(engine: TranscriptionEngine) {

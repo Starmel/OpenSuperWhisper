@@ -599,6 +599,8 @@ public class MyWhisperContext {
         return swiftParamsPointer
     }
     
+    // The strings in whisper's default params are static literals owned by
+    // the library: they are copied here and must never be freed.
     private static func mapWhisperFullParams(from cParams: whisper_full_params) -> WhisperFullParams {
         var params = WhisperFullParams()
         params.strategy = WhisperSamplingStrategy(rawValue: Int32(cParams.strategy.rawValue)) ?? .greedy
@@ -626,12 +628,9 @@ public class MyWhisperContext {
         
         if let cStr = cParams.suppress_regex {
             params.suppressRegex = String(cString: cStr)
-            free(UnsafeMutablePointer(mutating: cStr)) // Free the duplicated string.
-            
         }
         if let cStr = cParams.initial_prompt {
             params.initialPrompt = String(cString: cStr)
-            free(UnsafeMutablePointer(mutating: cStr)) // Free the duplicated string.
         }
         if let promptTokens = cParams.prompt_tokens, cParams.prompt_n_tokens > 0 {
             let count = Int(cParams.prompt_n_tokens)
@@ -640,7 +639,6 @@ public class MyWhisperContext {
         }
         if let cStr = cParams.language {
             params.language = String(cString: cStr)
-            free(UnsafeMutablePointer(mutating: cStr)) // Free the duplicated string.
         }
         params.detectLanguage = cParams.detect_language
         params.suppressBlank = cParams.suppress_blank

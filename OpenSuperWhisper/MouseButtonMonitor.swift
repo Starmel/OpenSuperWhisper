@@ -59,10 +59,11 @@ class MouseButtonMonitor {
 
     private init() {}
 
-    func start(mouseButton: MouseButton) {
+    @discardableResult
+    func start(mouseButton: MouseButton) -> Bool {
         guard mouseButton != .none else {
             stop()
-            return
+            return false
         }
 
         stop()
@@ -104,7 +105,7 @@ class MouseButtonMonitor {
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
             print("MouseButtonMonitor: Failed to create event tap. Check accessibility permissions.")
-            return
+            return false
         }
 
         eventTap = tap
@@ -115,6 +116,7 @@ class MouseButtonMonitor {
             CGEvent.tapEnable(tap: tap, enable: true)
             print("MouseButtonMonitor: Started monitoring for \(mouseButton.displayName)")
         }
+        return true
     }
 
     func stop() {
@@ -134,6 +136,15 @@ class MouseButtonMonitor {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: true)
             print("MouseButtonMonitor: Re-enabled tap after timeout")
+        }
+        // The button-up may have passed while the tap was disabled; without a
+        // resync a hold-to-record session would never be stopped.
+        if isButtonPressed,
+           NSEvent.pressedMouseButtons & (1 << Int(selectedMouseButton.buttonNumber)) == 0 {
+            isButtonPressed = false
+            DispatchQueue.main.async {
+                self.onButtonUp?()
+            }
         }
     }
 

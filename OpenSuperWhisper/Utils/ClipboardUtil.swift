@@ -4,7 +4,8 @@ import Carbon
 
 class ClipboardUtil {
 
-    typealias PasteboardContents = ([NSPasteboard.PasteboardType: Any], [NSPasteboard.PasteboardType])
+    /// One dictionary of type → data per pasteboard item.
+    typealias PasteboardContents = [[NSPasteboard.PasteboardType: Data]]
 
     /// Slow consumers (browsers, Electron apps) can service the synthesized
     /// Cmd+V long after the event is posted. Restoring the original clipboard
@@ -155,8 +156,9 @@ class ClipboardUtil {
                 &chars
             )
             
-            if status == noErr && length > 0 {
-                let resultChar = Character(UnicodeScalar(chars[0])!)
+            // A lone surrogate (non-BMP key output) is not a scalar; skip it.
+            if status == noErr && length > 0, let scalar = UnicodeScalar(chars[0]) {
+                let resultChar = Character(scalar)
                 if resultChar.lowercased() == targetLower {
                     return CGKeyCode(keycode)
                 }
@@ -166,39 +168,30 @@ class ClipboardUtil {
     }
     
     static func saveCurrentPasteboardContents(from pasteboard: NSPasteboard = .general) -> PasteboardContents? {
-        let types = pasteboard.types ?? []
-        
-        guard !types.isEmpty else { return nil }
-        
-        var savedContents: [NSPasteboard.PasteboardType: Any] = [:]
-        
-        for type in types {
-            if let data = pasteboard.data(forType: type) {
-                savedContents[type] = data
-            } else if let string = pasteboard.string(forType: type) {
-                savedContents[type] = string
-            } else if let urls = pasteboard.propertyList(forType: type) as? [String] {
-                savedContents[type] = urls
+        // Per item, not per pasteboard: pasteboard.data(forType:) only sees the
+        // first item, so several copied files or images collapsed into one.
+        let items: PasteboardContents = (pasteboard.pasteboardItems ?? []).compactMap { item in
+            var contents: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types {
+                if let data = item.data(forType: type) {
+                    contents[type] = data
+                }
             }
+            return contents.isEmpty ? nil : contents
         }
-        
-        return (!savedContents.isEmpty) ? (savedContents, types) : nil
+        return items.isEmpty ? nil : items
     }
     
     static func restorePasteboardContents(_ contents: PasteboardContents, to pasteboard: NSPasteboard = .general) {
-        let (savedContents, types) = contents
-        
-        pasteboard.declareTypes(types, owner: nil)
-        
-        for (type, content) in savedContents {
-            if let data = content as? Data {
-                pasteboard.setData(data, forType: type)
-            } else if let string = content as? String {
-                pasteboard.setString(string, forType: type)
-            } else if let urls = content as? [String] {
-                pasteboard.setPropertyList(urls, forType: type)
+        let items = contents.map { saved -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in saved {
+                item.setData(data, forType: type)
             }
+            return item
         }
+        pasteboard.clearContents()
+        pasteboard.writeObjects(items)
     }
     
     @available(*, deprecated, renamed: "insertText")

@@ -5,6 +5,9 @@ class WhisperDownloadDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownl
     private let progressCallback: (Double) -> Void
     private var expectedContentLength: Int64 = 0
     var completionHandler: ((URL?, Error?) -> Void)?
+    /// Given the resume data of a failed transfer; returns true when it
+    /// started a follow-up task, so the failure must not be reported.
+    var resumeHandler: ((Data) -> Bool)?
     weak var downloadTask: URLSessionDownloadTask?
     
     init(progressCallback: @escaping (Double) -> Void) {
@@ -17,7 +20,22 @@ class WhisperDownloadDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownl
             completionHandler?(nil, error)
             return
         }
+        // A truncated body (proxy, captive portal) must not become a "model".
+        let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? nil
+        if let error = Self.sizeError(actual: size, expected: expectedContentLength) {
+            completionHandler?(nil, error)
+            return
+        }
         completionHandler?(location, nil)
+    }
+    
+    static func sizeError(actual: Int64?, expected: Int64) -> Error? {
+        guard expected > 0, let actual, actual != expected else { return nil }
+        return NSError(
+            domain: "WhisperModelManager",
+            code: -2,
+            userInfo: [NSLocalizedDescriptionKey: "The downloaded model is incomplete (\(actual) of \(expected) bytes). Please try again."]
+        )
     }
     
     static func validationError(for response: URLResponse?) -> Error? {
@@ -54,10 +72,15 @@ class WhisperDownloadDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownl
     }
     
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error {
-            completionHandler?(nil, error)
-        } else {
+        guard let error = error else { return }
+        // Continue an interrupted multi-gigabyte transfer instead of
+        // restarting it from zero.
+        if (error as? URLError)?.code != .cancelled,
+           let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+           resumeHandler?(resumeData) == true {
+            return
         }
+        completionHandler?(nil, error)
     }
 }
 
@@ -155,8 +178,24 @@ class WhisperModelManager {
             print("Initiating download...")
             
             // Create a download task without completion handler
-            let downloadTask = session.downloadTask(with: url)
+            // Replaced by the follow-up task when a transfer is resumed.
+            var downloadTask = session.downloadTask(with: url)
             delegate.downloadTask = downloadTask
+            var resumeAttempts = 0
+            delegate.resumeHandler = { [weak self, weak delegate] resumeData in
+                guard let self, resumeAttempts < 5 else { return false }
+                self.downloadTasksLock.lock()
+                defer { self.downloadTasksLock.unlock() }
+                guard self.activeDownloadTasks[name] === downloadTask else { return false }
+                resumeAttempts += 1
+                let next = session.downloadTask(withResumeData: resumeData)
+                self.activeDownloadTasks[name] = next
+                downloadTask = next
+                delegate?.downloadTask = next
+                next.resume()
+                print("Resuming interrupted download (attempt \(resumeAttempts))")
+                return true
+            }
             
             // Store task for cancellation
             downloadTasksLock.lock()

@@ -9,6 +9,11 @@ class IndicatorWindowManager: IndicatorViewDelegate {
     
     var window: NSWindow?
     var viewModel: IndicatorViewModel?
+    private var hidingViewModel: IndicatorViewModel?
+    
+    /// True while the current session's indicator is only playing its hide
+    /// animation: the session itself is over, so a new one may replace it.
+    var isHiding: Bool { viewModel != nil && hidingViewModel === viewModel }
     
     private init() {}
     
@@ -266,6 +271,10 @@ class IndicatorWindowManager: IndicatorViewDelegate {
         Task {
             guard let viewModel = hidingViewModel, viewModel === self.viewModel else { return }
             
+            self.hidingViewModel = viewModel
+            defer {
+                if self.hidingViewModel === viewModel { self.hidingViewModel = nil }
+            }
             await animateHide()
             viewModel.cleanup()
             

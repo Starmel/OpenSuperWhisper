@@ -24,6 +24,8 @@ class ShortcutManager {
     private var holdMode = false
     private var useModifierOnlyHotkey = false
     private var useMouseButtonHotkey = false
+    /// True while the trigger press that started the current session is held.
+    private var pressStartedSession = false
 
     init(registerShortcuts: Bool = true) {
         guard registerShortcuts else { return }
@@ -115,8 +117,14 @@ class ShortcutManager {
                 self?.handleKeyUp()
             }
 
-            MouseButtonMonitor.shared.start(mouseButton: mouseButton)
-            print("ShortcutManager: Using mouse-button hotkey: \(mouseButton.displayName)")
+            if MouseButtonMonitor.shared.start(mouseButton: mouseButton) {
+                print("ShortcutManager: Using mouse-button hotkey: \(mouseButton.displayName)")
+            } else {
+                // No event tap (permission missing): keep the regular shortcut
+                // working instead of leaving the app without any trigger.
+                useMouseButtonHotkey = false
+                KeyboardShortcuts.enable(.toggleRecord)
+            }
         } else if modifierKey != .none {
             useMouseButtonHotkey = false
             useModifierOnlyHotkey = true
@@ -130,8 +138,16 @@ class ShortcutManager {
                 self?.handleKeyUp()
             }
 
-            ModifierKeyMonitor.shared.start(modifierKey: modifierKey)
-            print("ShortcutManager: Using modifier-only hotkey: \(modifierKey.displayName)")
+            ModifierKeyMonitor.shared.onChord = { [weak self] in
+                self?.handleChord()
+            }
+
+            if ModifierKeyMonitor.shared.start(modifierKey: modifierKey) {
+                print("ShortcutManager: Using modifier-only hotkey: \(modifierKey.displayName)")
+            } else {
+                useModifierOnlyHotkey = false
+                KeyboardShortcuts.enable(.toggleRecord)
+            }
         } else {
             useMouseButtonHotkey = false
             useModifierOnlyHotkey = false
@@ -140,19 +156,35 @@ class ShortcutManager {
         }
     }
     
+    /// The modifier turned out to be part of a keyboard shortcut (⌘C): drop
+    /// the recording this very press has just started.
+    private func handleChord() {
+        guard pressStartedSession else { return }
+        pressStartedSession = false
+        holdWorkItem?.cancel()
+        holdWorkItem = nil
+        holdMode = false
+        IndicatorWindowManager.shared.stopForce()
+        activeVm = nil
+    }
+
     private func handleKeyDown() {
         holdWorkItem?.cancel()
         holdMode = false
+        pressStartedSession = false
         
         let session = RecordingSessionController.shared
         if session.hasSession {
             session.requestStop()
             return
         }
-        guard activeVm == nil else { return }
+        // A finished session whose indicator is still animating out must not
+        // swallow the hotkey: prepare() takes the window over for the new one.
+        guard activeVm == nil || IndicatorWindowManager.shared.isHiding else { return }
         let vm = IndicatorWindowManager.shared.prepare()
         activeVm = vm
         vm.startRecording()
+        pressStartedSession = true
         let cursorPosition = FocusUtils.getCurrentCursorPosition()
         Task { @MainActor in
             let anchorPoint = await Self.resolveAnchorPoint(timeoutNanoseconds: 150_000_000)
@@ -200,6 +232,7 @@ class ShortcutManager {
     private func handleKeyUp() {
         holdWorkItem?.cancel()
         holdWorkItem = nil
+        pressStartedSession = false
         
         let holdToRecordEnabled = AppPreferences.shared.holdToRecord
         
