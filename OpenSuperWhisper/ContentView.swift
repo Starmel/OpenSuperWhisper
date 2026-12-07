@@ -1328,61 +1328,123 @@ struct MicrophonePickerIconView: View {
         .buttonStyle(.plain)
         .help(microphoneService.currentMicrophone?.displayName ?? "Select microphone")
         .popover(isPresented: $showMenu, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 0) {
-                if microphoneService.availableMicrophones.isEmpty {
-                    Text("No microphones available")
-                        .foregroundColor(.secondary)
-                        .padding()
-                } else {
-                    ForEach(builtInMicrophones) { microphone in
-                        Button(action: {
-                            microphoneService.selectMicrophone(microphone)
-                            showMenu = false
-                        }) {
-                            HStack {
-                                Text(microphone.displayName)
-                                Spacer()
-                                if let current = microphoneService.currentMicrophone,
-                                   current.id == microphone.id {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+            MicrophonePickerMenu(
+                builtInMicrophones: builtInMicrophones,
+                externalMicrophones: externalMicrophones,
+                currentMicrophoneID: microphoneService.currentMicrophone?.id,
+                channels: channels,
+                selectedChannel: microphoneService.currentMicrophone.flatMap {
+                    microphoneService.selectedInputChannel(for: $0, channelCount: channels.count)
+                },
+                onSelectMicrophone: { microphone in
+                    microphoneService.selectMicrophone(microphone)
+                    showMenu = false
+                },
+                onSelectChannel: { channel in
+                    if let microphone = microphoneService.currentMicrophone {
+                        microphoneService.selectInputChannel(channel, for: microphone)
                     }
-                    
-                    if !builtInMicrophones.isEmpty && !externalMicrophones.isEmpty {
-                        Divider()
-                            .padding(.vertical, 4)
-                    }
-                    
-                    ForEach(externalMicrophones) { microphone in
-                        Button(action: {
-                            microphoneService.selectMicrophone(microphone)
-                            showMenu = false
-                        }) {
-                            HStack {
-                                Text(microphone.displayName)
-                                Spacer()
-                                if let current = microphoneService.currentMicrophone,
-                                   current.id == microphone.id {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                    showMenu = false
+                }
+            )
+            .onAppear(perform: loadChannels)
+        }
+        .onChange(of: microphoneService.currentMicrophone) { _, _ in
+            if showMenu { loadChannels() }
+        }
+    }
+    
+    /// Queried when the menu opens (a CoreAudio round-trip), not per render.
+    @State private var channels: [MicrophoneService.InputChannel] = []
+    
+    private func loadChannels() {
+        channels = microphoneService.currentMicrophone.map { microphoneService.inputChannels(for: $0) } ?? []
+    }
+}
+
+/// The microphone popover content. Pure data in, callbacks out, so it can be
+/// rendered without audio hardware (previews, snapshot tests).
+struct MicrophonePickerMenu: View {
+    let builtInMicrophones: [MicrophoneService.AudioDevice]
+    let externalMicrophones: [MicrophoneService.AudioDevice]
+    let currentMicrophoneID: String?
+    /// Input channels of the current microphone; empty hides the section.
+    let channels: [MicrophoneService.InputChannel]
+    /// nil = all channels mixed.
+    let selectedChannel: Int?
+    let onSelectMicrophone: (MicrophoneService.AudioDevice) -> Void
+    let onSelectChannel: (Int?) -> Void
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if builtInMicrophones.isEmpty && externalMicrophones.isEmpty {
+                Text("No microphones available")
+                    .foregroundColor(.secondary)
+                    .padding()
+            } else {
+                ForEach(builtInMicrophones) { microphone in
+                    row(microphone.displayName, isSelected: microphone.id == currentMicrophoneID) {
+                        onSelectMicrophone(microphone)
                     }
                 }
+                
+                if !builtInMicrophones.isEmpty && !externalMicrophones.isEmpty {
+                    Divider()
+                        .padding(.vertical, 4)
+                }
+                
+                ForEach(externalMicrophones) { microphone in
+                    row(microphone.displayName, isSelected: microphone.id == currentMicrophoneID) {
+                        onSelectMicrophone(microphone)
+                    }
+                }
+                
+                if channels.count > 1 {
+                    Divider()
+                        .padding(.vertical, 4)
+                    
+                    Text("Input Channel")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 2)
+                    
+                    row("All Channels", isSelected: selectedChannel == nil) {
+                        onSelectChannel(nil)
+                    }
+                    
+                    // Audio interfaces can expose dozens of inputs.
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(channels) { channel in
+                                row(channel.name, isSelected: selectedChannel == channel.index) {
+                                    onSelectChannel(channel.index)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: min(CGFloat(channels.count) * 28, 224))
+                }
             }
-            .frame(minWidth: 200)
-            .padding(.vertical, 8)
         }
+        .frame(minWidth: 200)
+        .padding(.vertical, 8)
+    }
+    
+    private func row(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

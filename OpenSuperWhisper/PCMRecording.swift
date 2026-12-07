@@ -20,10 +20,15 @@ final class PCMRecordingWriter {
     private let output: AVAudioPCMBuffer
     private var channels: [[Float]]
 
-    init(url: URL, inputFormat: AVAudioFormat) throws {
+    /// `channel` (0-based) records that single input channel as mono, for
+    /// multichannel interfaces where the microphone sits on one input. Without
+    /// it (or when the device no longer has that channel) all channels are kept.
+    init(url: URL, inputFormat: AVAudioFormat, channel: Int? = nil) throws {
         self.url = url
+        let selected = MicrophoneService.validChannel(channel, channelCount: Int(inputFormat.channelCount))
+        let outputChannels: AVAudioChannelCount = selected == nil ? inputFormat.channelCount : 1
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
-              let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | inputFormat.channelCount) else {
+              let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | outputChannels) else {
             throw TranscriptionError.audioConversionFailed
         }
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
@@ -36,7 +41,8 @@ final class PCMRecordingWriter {
         self.output = output
         channels = Array(repeating: [], count: Int(format.channelCount))
         converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
-        converter.channelMap = (0..<inputFormat.channelCount).map { NSNumber(value: $0) }
+        converter.channelMap = selected.map { [NSNumber(value: $0)] }
+            ?? (0..<inputFormat.channelCount).map { NSNumber(value: $0) }
         file = try AVAudioFile(forWriting: url, settings: format.settings,
                               commonFormat: .pcmFormatInt16, interleaved: true)
     }
@@ -131,9 +137,11 @@ final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferD
     private var failure: Error?
     private var runtimeErrorObserver: NSObjectProtocol?
     private let onFailure: (Error) -> Void
+    private let channel: Int?
 
-    init(url: URL, deviceID: String, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+    init(url: URL, deviceID: String, channel: Int? = nil, onFailure: @escaping (Error) -> Void = { _ in }) throws {
         self.url = url
+        self.channel = channel
         self.onFailure = onFailure
         super.init()
         guard let device = AVCaptureDevice(uniqueID: deviceID) else {
@@ -184,7 +192,7 @@ final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferD
         guard failure == nil else { return }
         do {
             let buffer = try Self.pcmBuffer(from: sampleBuffer)
-            if writer == nil { writer = try PCMRecordingWriter(url: url, inputFormat: buffer.format) }
+            if writer == nil { writer = try PCMRecordingWriter(url: url, inputFormat: buffer.format, channel: channel) }
             try writer?.append(buffer)
         } catch {
             recordFailure(error)

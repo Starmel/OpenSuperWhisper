@@ -28,6 +28,63 @@ class MicrophoneService: ObservableObject {
         }
     }
     
+    struct InputChannel: Identifiable, Equatable {
+        /// 0-based index into the device's input channels.
+        let index: Int
+        let name: String
+        var id: Int { index }
+    }
+
+    /// A saved channel is only honoured while the device still has it;
+    /// otherwise recording falls back to mixing all channels.
+    static func validChannel(_ saved: Int?, channelCount: Int) -> Int? {
+        guard let saved, channelCount > 1, saved >= 0, saved < channelCount else { return nil }
+        return saved
+    }
+
+    static func channelName(index: Int, deviceName: String?) -> String {
+        let fallback = "Channel \(index + 1)"
+        guard let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              name != "\(index + 1)" else { return fallback }
+        return "\(index + 1) – \(name)"
+    }
+
+    /// The input channels of a device, empty for mono devices (nothing to choose).
+    func inputChannels(for device: AudioDevice) -> [InputChannel] {
+        let count = getInputChannelCount(for: device)
+        guard count > 1 else { return [] }
+        let deviceID = getCoreAudioDeviceID(for: device)
+        return (0..<count).map { index in
+            InputChannel(index: index, name: Self.channelName(
+                index: index,
+                deviceName: deviceID.flatMap { inputChannelName(deviceID: $0, element: UInt32(index + 1)) }
+            ))
+        }
+    }
+
+    func selectedInputChannel(for device: AudioDevice, channelCount: Int) -> Int? {
+        Self.validChannel(AppPreferences.shared.inputChannel(forDevice: device.id), channelCount: channelCount)
+    }
+
+    func selectInputChannel(_ channel: Int?, for device: AudioDevice) {
+        AppPreferences.shared.setInputChannel(channel, forDevice: device.id)
+        objectWillChange.send()
+    }
+
+    private func inputChannelName(deviceID: AudioDeviceID, element: UInt32) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyElementName,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: element
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return nil }
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &name)
+        guard status == noErr, let name else { return nil }
+        return name.takeRetainedValue() as String
+    }
+
     private init() {
         loadSavedMicrophone()
         refreshAvailableMicrophones()

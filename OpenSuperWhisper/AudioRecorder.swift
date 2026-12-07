@@ -179,7 +179,8 @@ class AudioRecorder: NSObject, ObservableObject {
         print("start record file to \(fileURL)")
         
         do {
-            let session = try PCMRecordingSession(url: fileURL, deviceID: activeMic.id) { [weak self] error in
+            let channel = AppPreferences.shared.inputChannel(forDevice: activeMic.id)
+            let session = try PCMRecordingSession(url: fileURL, deviceID: activeMic.id, channel: channel) { [weak self] error in
                 self?.workQueue.async {
                     guard let self, self.currentRecordingURL == fileURL else { return }
                     _ = self.performStop(discard: false)

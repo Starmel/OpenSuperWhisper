@@ -105,6 +105,20 @@ final class AppPreferences {
     @OptionalUserDefault(key: "selectedMicrophoneData")
     var selectedMicrophoneData: Data?
     
+    /// Input channel (0-based) chosen per audio device, for multichannel
+    /// interfaces. No entry means "mix all channels".
+    private static let inputChannelsKey = "inputChannelByDevice"
+
+    func inputChannel(forDevice deviceID: String) -> Int? {
+        (UserDefaults.standard.dictionary(forKey: Self.inputChannelsKey) as? [String: Int])?[deviceID]
+    }
+
+    func setInputChannel(_ channel: Int?, forDevice deviceID: String) {
+        var channels = (UserDefaults.standard.dictionary(forKey: Self.inputChannelsKey) as? [String: Int]) ?? [:]
+        channels[deviceID] = channel
+        UserDefaults.standard.set(channels, forKey: Self.inputChannelsKey)
+    }
+
     @UserDefault(key: "modifierOnlyHotkey", defaultValue: "none")
     var modifierOnlyHotkey: String
     
