@@ -94,6 +94,22 @@ final class WhisperEngineConversionTests: XCTestCase {
         return longest
     }
 
+    func testM4AWithWavExtensionProducesTheSameSamples() async throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/long_en.m4a")
+        let renamed = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("wav")
+        try FileManager.default.copyItem(at: source, to: renamed)
+        tempFiles.append(renamed)
+
+        let engine = WhisperEngine()
+        let original = try await engine.convertAudioToPCM(fileURL: source)
+        let expected = try XCTUnwrap(original)
+        XCTAssertFalse(expected.isEmpty)
+        let converted = try await engine.convertAudioToPCM(fileURL: renamed)
+        XCTAssertEqual(converted, expected)
+    }
+
     // Bug: converter tail is never flushed (.endOfStream), so trailing samples are dropped.
     func testSequentialConversionPreservesFullDuration() async throws {
         let url = try makeSineWAV(duration: 3.0, sampleRate: 44100)

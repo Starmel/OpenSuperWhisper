@@ -103,7 +103,7 @@ class WhisperEngine: TranscriptionEngine {
     /// Silero VAD model shipped in the app bundle; always used to drop
     /// non-speech audio before the encoder (faster, no hallucinations on silence).
     static let vadModelPath = Bundle(for: WhisperEngine.self)
-        .path(forResource: "ggml-silero-v5.1.2", ofType: "bin")
+        .path(forResource: "ggml-silero-v6.2.0", ofType: "bin")
     
     private var context: MyWhisperContext?
     private var vadContext: MyWhisperVadContext?
@@ -458,13 +458,13 @@ class WhisperEngine: TranscriptionEngine {
     }
     
     private nonisolated func resolveFileURL(_ fileURL: URL) throws -> (URL, Bool) {
-        let data = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
-        guard data.count >= 12 else { return (fileURL, false) }
-
         let ext = fileURL.pathExtension.lowercased()
+        if ["m4a", "mp4", "m4b", "aac"].contains(ext) { return (fileURL, false) }
 
-        let isMP4Header = data[4...7].elementsEqual([0x66, 0x74, 0x79, 0x70]) // "ftyp"
-        if isMP4Header && ext != "m4a" && ext != "mp4" && ext != "m4b" && ext != "aac" {
+        let file = try FileHandle(forReadingFrom: fileURL)
+        defer { try? file.close() }
+        if let header = try file.read(upToCount: 12), header.count == 12,
+           header[4...7].elementsEqual("ftyp".utf8) {
             let tmpURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension("m4a")
