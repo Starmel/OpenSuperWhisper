@@ -691,35 +691,29 @@ struct SettingsView: View {
     }
     
     var body: some View {
-        TabView(selection: $selectedTab) {
-
-             // Shortcut Settings
-            shortcutSettings
-                .tabItem {
-                    Label("Shortcuts", systemImage: "command")
-                }
-                .tag(0)
-            // Model Settings
-            modelSettings
-                .tabItem {
-                    Label("Model", systemImage: "cpu")
-                }
-                .tag(1)
-            
-            // Transcription Settings
-            transcriptionSettings
-                .tabItem {
-                    Label("Transcription", systemImage: "text.bubble")
-                }
-                .tag(2)
-            
-            // Advanced Settings
-            advancedSettings
-                .tabItem {
-                    Label("Advanced", systemImage: "gear")
-                }
-                .tag(3)
+        // A segmented switch instead of TabView: in a fixed-size sheet the
+        // system tab bar collapses into one unreadable control on newer macOS.
+        VStack(spacing: 12) {
+            Picker("", selection: $selectedTab) {
+                Label("Shortcuts", systemImage: "command").tag(0)
+                Label("Model", systemImage: "cpu").tag(1)
+                Label("Transcription", systemImage: "text.bubble").tag(2)
+                Label("Advanced", systemImage: "gear").tag(3)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+
+            Group {
+                switch selectedTab {
+                case 0: shortcutSettings
+                case 1: modelSettings
+                case 2: transcriptionSettings
+                default: advancedSettings
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .padding()
         .frame(width: sheetSize.width, height: sheetSize.height)
         .background(Color(.windowBackgroundColor))
