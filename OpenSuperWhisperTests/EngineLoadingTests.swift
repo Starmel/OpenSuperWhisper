@@ -119,6 +119,15 @@ final class EngineLoadingTests: XCTestCase {
         XCTAssertTrue(service.transcribedText.isEmpty)
     }
 
+    func testMissingCohereModelIsReportedOnUseOnly() async throws {
+        let service = TranscriptionService(selection: a, engineLoader: { _ in throw CohereModelNotDownloadedError() })
+        do {
+            _ = try await service.transcribeAudio(url: url, settings: Settings())
+            XCTFail("Transcribed without a model")
+        } catch { XCTAssertTrue(error is CohereModelNotDownloadedError) }
+        XCTAssertNil(service.loadingError)
+    }
+
     func testDuplicateSelectionLoadsOnceAndFailureIsExposed() async throws {
         let gate = EngineLoadGate()
         let service = TranscriptionService(selection: a, engineLoader: { try await gate.load($0) })

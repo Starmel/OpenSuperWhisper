@@ -49,9 +49,11 @@ class LanguageUtil {
         "sk": "Slovak",
         "sl": "Slovenian",
         "uk": "Ukrainian",
+        "vi": "Vietnamese",
     ]
 
     static func supportedLanguages(engine: String, fluidAudioModelVersion: String) -> [String] {
+        if engine == "cohere" { return CohereEngine.supportedLanguages }
         guard engine == "fluidaudio" else { return availableLanguages }
         return fluidAudioModelVersion == "v2" ? parakeetV2Languages : parakeetV3Languages
     }

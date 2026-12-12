@@ -13,8 +13,10 @@ class SettingsViewModel: ObservableObject {
             AppPreferences.shared.selectedEngine = selectedEngine
             if selectedEngine == "whisper" {
                 loadAvailableModels()
-            } else {
+            } else if selectedEngine == "fluidaudio" {
                 initializeFluidAudioModels()
+            } else {
+                initializeCohereModels()
             }
             resetLanguageIfUnsupported()
             Task { @MainActor in
@@ -33,6 +35,17 @@ class SettingsViewModel: ObservableObject {
             }
             initializeFluidAudioModels()
             resetLanguageIfUnsupported()
+        }
+    }
+    
+    @Published var cohereModelVersion: String {
+        didSet {
+            AppPreferences.shared.cohereModelVersion = cohereModelVersion
+            if selectedEngine == "cohere" {
+                Task { @MainActor in
+                    TranscriptionService.shared.reloadEngine()
+                }
+            }
         }
     }
     
@@ -71,6 +84,7 @@ class SettingsViewModel: ObservableObject {
     
     @Published var downloadableModels: [SettingsDownloadableModel] = []
     @Published var downloadableFluidAudioModels: [SettingsFluidAudioModel] = []
+    @Published var downloadableCohereModels: [SettingsFluidAudioModel] = []
     @Published var isDownloading: Bool = false
     @Published var downloadProgress: Double = 0.0
     @Published var downloadingModelName: String?
@@ -201,16 +215,22 @@ class SettingsViewModel: ObservableObject {
 
     private let downloadFluid: (AsrModelVersion, ProgressHandler?) async throws -> AsrModels
 
+    private let downloadCohere: (String, ProgressHandler?) async throws -> Void
+
     init(downloadWhisper: @escaping (URL, String, @escaping (Double) -> Void) async throws -> Void = {
         try await WhisperModelManager.shared.downloadModel(url: $0, name: $1, progressCallback: $2)
     }, downloadFluid: @escaping (AsrModelVersion, ProgressHandler?) async throws -> AsrModels = {
         try await AsrModels.downloadAndLoad(version: $0, progressHandler: $1)
+    }, downloadCohere: @escaping (String, ProgressHandler?) async throws -> Void = {
+        try await CohereEngine.downloadModel(version: $0, progressHandler: $1)
     }) {
+        self.downloadCohere = downloadCohere
         self.downloadFluid = downloadFluid
         self.downloadWhisper = downloadWhisper
         let prefs = AppPreferences.shared
         self.selectedEngine = prefs.selectedEngine
         self.fluidAudioModelVersion = prefs.fluidAudioModelVersion
+        self.cohereModelVersion = prefs.cohereModelVersion
         self.selectedLanguage = prefs.whisperLanguage
         self.suppressBlankAudio = prefs.suppressBlankAudio
         self.showTimestamps = prefs.showTimestamps
@@ -237,6 +257,7 @@ class SettingsViewModel: ObservableObject {
         loadAvailableModels()
         initializeDownloadableModels()
         initializeFluidAudioModels()
+        initializeCohereModels()
         
         if !supportedLanguages.contains(selectedLanguage) {
             let fallback = LanguageUtil.fallbackLanguage(engine: selectedEngine)
@@ -263,6 +284,14 @@ class SettingsViewModel: ObservableObject {
         
         // Проверяем наличие всех необходимых файлов модели
         return AsrModels.modelsExist(at: cacheDirectory, version: asrVersion)
+    }
+    
+    func initializeCohereModels() {
+        downloadableCohereModels = SettingsCohereModels.availableModels.map { model in
+            var updatedModel = model
+            updatedModel.isDownloaded = CohereEngine.isModelDownloaded(version: model.version)
+            return updatedModel
+        }
     }
     
     func initializeDownloadableModels() {
@@ -386,6 +415,7 @@ class SettingsViewModel: ObservableObject {
             if let index = downloadableFluidAudioModels.firstIndex(where: { $0.name == modelName }) {
                 downloadableFluidAudioModels[index].downloadProgress = 0.0
             }
+            setCohereProgress(0.0, for: modelName)
         }
         isDownloading = false
         downloadingModelName = nil
@@ -526,6 +556,71 @@ class SettingsViewModel: ObservableObject {
                 throw error
             }
         }
+    }
+    
+    /// Stops a Cohere download when Settings closes: a reopened Settings cannot see it and
+    /// would start a second one writing the same files. Downloaded bytes are kept and resumed.
+    func cancelCohereDownload() {
+        if downloadableCohereModels.contains(where: { $0.name == downloadingModelName }) {
+            cancelDownload()
+        }
+    }
+    
+    private func setCohereProgress(_ progress: Double, for modelName: String) {
+        if let index = downloadableCohereModels.firstIndex(where: { $0.name == modelName }) {
+            downloadableCohereModels[index].downloadProgress = progress
+        }
+    }
+    
+    @MainActor
+    func downloadCohereModel(_ model: SettingsFluidAudioModel) async throws {
+        guard !isDownloading else { return }
+        try DiskSpaceUtil.ensureEnoughFreeSpaceForModelDownload()
+        
+        isDownloading = true
+        downloadingModelName = model.name
+        downloadProgress = 0.0
+        
+        let id = UUID()
+        downloadID = id
+        let task = Task {
+            try await downloadCohere(model.version) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self, self.downloadID == id else { return }
+                    // A download without compilation reports 0...0.5.
+                    let fraction = min(progress.fractionCompleted * 2, 1.0)
+                    self.downloadProgress = fraction
+                    self.setCohereProgress(fraction, for: model.name)
+                }
+            }
+        }
+        downloadTask = task
+        
+        // A cancelled or replaced download must not touch the state of a newer one.
+        defer {
+            if downloadID == id {
+                downloadTask = nil
+                downloadID = nil
+                isDownloading = false
+                downloadingModelName = nil
+                downloadProgress = 0.0
+                setCohereProgress(0.0, for: model.name)
+            }
+        }
+        
+        do {
+            try await task.value
+        } catch {
+            if downloadID != id || error is CancellationError { return }
+            throw error
+        }
+        guard downloadID == id else { return }
+        
+        if let index = downloadableCohereModels.firstIndex(where: { $0.version == model.version }) {
+            downloadableCohereModels[index].isDownloaded = true
+        }
+        // Selecting the model reloads the engine.
+        cohereModelVersion = model.version
     }
     
     @MainActor
@@ -753,6 +848,9 @@ struct SettingsView: View {
                 viewModel.initializeFluidAudioModels()
             }
         }
+        .onDisappear {
+            viewModel.cancelCohereDownload()
+        }
         .onChange(of: viewModel.selectedEngine) { _, newEngine in
             if newEngine == "fluidaudio" {
                 viewModel.initializeFluidAudioModels()
@@ -777,6 +875,7 @@ struct SettingsView: View {
                 Picker("Engine", selection: $viewModel.selectedEngine) {
                     Text("Parakeet").tag("fluidaudio")
                     Text("Whisper").tag("whisper")
+                    Text("Cohere").tag("cohere")
                 }
                 .pickerStyle(.segmented)
                 .padding(.bottom, 8)
@@ -825,6 +924,54 @@ struct SettingsView: View {
                         }
                         .padding(.top, 8)
                     }
+                } else if viewModel.selectedEngine == "cohere" {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Cohere Model")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                        
+                        Text("Download Models")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                            .padding(.top, 8)
+                        
+                        VStack(spacing: 12) {
+                            ForEach($viewModel.downloadableCohereModels) { $model in
+                                FluidAudioModelDownloadItemView(model: $model, viewModel: viewModel,
+                                        selectedVersion: $viewModel.cohereModelVersion,
+                                        download: viewModel.downloadCohereModel)
+                            }
+                        }
+                        
+                        Text("The first load after a download is slower than later ones. Choose Auto-detect as the language if you mix languages.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Models Directory:")
+                                    .font(.subheadline)
+                                Button(action: {
+                                    let directory = CohereEngine.modelsRootDirectory
+                                    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                                    NSWorkspace.shared.open(directory)
+                                }) {
+                                    Label("Open Folder", systemImage: "folder")
+                                        .font(.subheadline)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Open models directory")
+                            }
+                            Text(CohereEngine.modelsRootDirectory.path)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .background(Color(.textBackgroundColor).opacity(0.5))
+                                .cornerRadius(6)
+                        }
+                        .padding(.top, 8)
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Parakeet Model")
@@ -838,7 +985,9 @@ struct SettingsView: View {
                         
                         VStack(spacing: 12) {
                             ForEach($viewModel.downloadableFluidAudioModels) { $model in
-                                FluidAudioModelDownloadItemView(model: $model, viewModel: viewModel)
+                                FluidAudioModelDownloadItemView(model: $model, viewModel: viewModel,
+                                        selectedVersion: $viewModel.fluidAudioModelVersion,
+                                        download: viewModel.downloadFluidAudioModel)
                             }
                         }
                         
@@ -1453,6 +1602,25 @@ struct SettingsFluidAudioModels {
     ]
 }
 
+struct SettingsCohereModels {
+    static let availableModels = [
+        SettingsFluidAudioModel(
+            name: "Cohere Transcribe 2.0 Nano",
+            version: "2.0-nano",
+            isDownloaded: false,
+            description: "14 languages, faster and smaller",
+            size: 585
+        ),
+        SettingsFluidAudioModel(
+            name: "Cohere Transcribe 2.0",
+            version: "2.0",
+            isDownloaded: false,
+            description: "14 languages, larger model, needs more memory",
+            size: 4340
+        )
+    ]
+}
+
 enum OnboardingModelType {
     case whisper(url: URL, size: Int)
     case parakeet(version: String)
@@ -1524,11 +1692,13 @@ struct OnboardingUnifiedModels {
 struct FluidAudioModelDownloadItemView: View {
     @Binding var model: SettingsFluidAudioModel
     @ObservedObject var viewModel: SettingsViewModel
+    @Binding var selectedVersion: String
+    let download: (SettingsFluidAudioModel) async throws -> Void
     @State private var showError = false
     @State private var errorMessage = ""
     
     var isSelected: Bool {
-        viewModel.fluidAudioModelVersion == model.version
+        selectedVersion == model.version
     }
     
     var body: some View {
@@ -1565,7 +1735,7 @@ struct FluidAudioModelDownloadItemView: View {
                         .imageScale(.large)
                 } else {
                     Button(action: {
-                        viewModel.fluidAudioModelVersion = model.version
+                        selectedVersion = model.version
                     }) {
                         Text("Select")
                     }
@@ -1581,7 +1751,7 @@ struct FluidAudioModelDownloadItemView: View {
                     Button(action: {
                         Task {
                             do {
-                                try await viewModel.downloadFluidAudioModel(model)
+                                try await download(model)
                             } catch is CancellationError {
                                 // Don't show error for manual cancellation
                             } catch {
@@ -1604,7 +1774,7 @@ struct FluidAudioModelDownloadItemView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if model.isDownloaded && !isSelected {
-                viewModel.fluidAudioModelVersion = model.version
+                selectedVersion = model.version
             }
         }
         .alert("Download Error", isPresented: $showError) {
