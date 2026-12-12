@@ -97,6 +97,17 @@ final class LanguageSupportTests: XCTestCase {
         }
     }
 
+    func testSupportedLanguages_cohere_offersAutoAndFourteenLanguages() {
+        let languages = LanguageUtil.supportedLanguages(engine: "cohere", fluidAudioModelVersion: "v3")
+
+        XCTAssertEqual(languages.first, "auto")
+        XCTAssertEqual(languages.count, 15)
+        XCTAssertFalse(languages.contains("ru"))
+        for code in languages {
+            XCTAssertNotNil(LanguageUtil.languageNames[code], "Missing display name for \(code)")
+        }
+    }
+
     func testFallbackLanguage() {
         XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "fluidaudio"), "en")
         XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "whisper"), "auto")

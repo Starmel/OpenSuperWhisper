@@ -50,6 +50,43 @@ final class DownloadCancellationTests: XCTestCase {
         XCTAssertFalse(onboarding.isDownloading)
     }
 
+    func testCohereDownloadFailureReachesSettings() async throws {
+        let language = AppPreferences.shared.whisperLanguage
+        defer { AppPreferences.shared.whisperLanguage = language }
+        let settings = SettingsViewModel(downloadCohere: { _, _ in throw TranscriptionError.processingFailed })
+        let model = try XCTUnwrap(settings.downloadableCohereModels.first)
+        do {
+            try await settings.downloadCohereModel(model)
+            XCTFail("Settings swallowed the download error")
+        } catch { XCTAssertTrue(error is TranscriptionError) }
+        XCTAssertFalse(settings.isDownloading)
+        XCTAssertNil(settings.downloadingModelName)
+    }
+
+    func testCancelledCohereDownloadIsNotSelected() async throws {
+        let language = AppPreferences.shared.whisperLanguage
+        let version = AppPreferences.shared.cohereModelVersion
+        defer {
+            AppPreferences.shared.whisperLanguage = language
+            AppPreferences.shared.cohereModelVersion = version
+        }
+        let gate = DownloadGate()
+        let settings = SettingsViewModel(downloadCohere: { name, _ in
+            try await gate.download(name, progress: { _ in })
+        })
+        let model = try XCTUnwrap(settings.downloadableCohereModels.first { $0.version != version })
+        let task = Task { try await settings.downloadCohereModel(model) }
+        for _ in 0..<100 {
+            if await gate.hasRequest(model.version) { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        settings.cancelDownload()
+        await gate.fail(model.version)
+        try await task.value
+        XCTAssertFalse(settings.isDownloading)
+        XCTAssertEqual(settings.cohereModelVersion, version)
+    }
+
     func testLateCancelledDownloadCannotResetReplacement() async throws {
         let language = AppPreferences.shared.whisperLanguage
         defer { AppPreferences.shared.whisperLanguage = language }

@@ -100,11 +100,12 @@ class TranscriptionService: ObservableObject {
             let prefs = AppPreferences.shared
             return Self(engine: prefs.selectedEngine,
                         modelPath: prefs.selectedWhisperModelPath ?? prefs.selectedModelPath,
-                        modelVersion: prefs.fluidAudioModelVersion)
+                        modelVersion: prefs.selectedEngine == "cohere" ? prefs.cohereModelVersion : prefs.fluidAudioModelVersion)
         }
     }
 
     @Published private(set) var loadingError: String?
+    private var loadFailure: Error?
     private let engineLoader: (EngineSelection) async throws -> TranscriptionEngine
     private var engineLoadTask: Task<TranscriptionEngine, Error>?
     private var engineLoadID: UUID?
@@ -124,6 +125,8 @@ class TranscriptionService: ObservableObject {
         let engine: TranscriptionEngine
         if selection.engine == "fluidaudio" {
             engine = FluidAudioEngine(modelVersion: selection.modelVersion)
+        } else if selection.engine == "cohere" {
+            engine = CohereEngine(modelVersion: selection.modelVersion)
         } else {
             guard let path = selection.modelPath else { throw TranscriptionError.contextInitializationFailed }
             engine = WhisperEngine(modelPath: path)
@@ -169,6 +172,7 @@ class TranscriptionService: ObservableObject {
         currentEngine = nil
         recordingPreparation = nil
         loadingError = nil
+        loadFailure = nil
         isLoading = true
         let loader = engineLoader
         let task = Task.detached(priority: .userInitiated) {
@@ -197,7 +201,12 @@ class TranscriptionService: ObservableObject {
         isLoading = false
         switch result {
         case .success(let engine): currentEngine = engine
-        case .failure(let error): loadingError = error.localizedDescription
+        case .failure(let error):
+            loadFailure = error
+            // Expected while a model is still being chosen in Settings, so it is only reported on use.
+            if !(error is CohereModelNotDownloadedError) {
+                loadingError = error.localizedDescription
+            }
         }
     }
 
@@ -211,7 +220,9 @@ class TranscriptionService: ObservableObject {
         }
         try Task.checkCancellation()
         guard !isShuttingDown else { throw CancellationError() }
-        guard currentEngine != nil else { throw TranscriptionError.contextInitializationFailed }
+        guard currentEngine != nil else {
+            throw loadFailure as? CohereModelNotDownloadedError ?? TranscriptionError.contextInitializationFailed
+        }
     }
 
     func reloadEngine() {

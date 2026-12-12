@@ -59,6 +59,9 @@ final class AppPreferences {
     @UserDefault(key: "fluidAudioModelVersion", defaultValue: "v3")
     var fluidAudioModelVersion: String
     
+    @UserDefault(key: "cohereModelVersion", defaultValue: "2.0-nano")
+    var cohereModelVersion: String
+    
     @UserDefault(key: "qwen3Variant", defaultValue: "f32")
     var qwen3Variant: String
     
