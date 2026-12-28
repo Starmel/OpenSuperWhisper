@@ -9,7 +9,7 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::Path,
 };
-use tinyasr::{Models, Transcription, Word, lid};
+use tinyasr::{Event, Models, Options, Session, Transcription, Word, lid};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -44,13 +44,112 @@ fn append(text: &mut String, words: &[Word], timestamps: bool) {
     }
 }
 
-fn read_pcm(input: &mut impl Read, n: usize) -> Result<Vec<f32>> {
+fn read_pcm(input: &mut dyn Read, n: usize) -> Result<Vec<f32>> {
     let mut bytes = vec![0; n * 4];
     input.read_exact(&mut bytes)?;
     Ok(bytes
         .chunks_exact(4)
         .map(|b| f32::from_le_bytes(b.try_into().unwrap()).clamp(-1., 1.))
         .collect())
+}
+
+// Live requests replace the sample count with "preview" or "typing".
+// Each u32le-sized block (zero = finish) gets exactly one framed reply:
+// language, newly committed text and current provisional text, separated by NUL.
+// The final reply contains the complete transcript instead of a delta.
+fn live(
+    input: &mut impl Read,
+    routes: &[(&str, &str)],
+    lid: &lid::Model,
+    threads: usize,
+    header: &[&str],
+    prompt: &str,
+) -> Result<()> {
+    let mut language = header[0].to_owned();
+    let mut first = Vec::new();
+    let mut finished = false;
+    let read_block = |input: &mut dyn Read| -> Result<Vec<f32>> {
+        let mut size = [0; 4];
+        input.read_exact(&mut size)?;
+        let n = u32::from_le_bytes(size) as usize;
+        if n > 16000 * 10 {
+            return Err("oversized live block".into());
+        }
+        read_pcm(input, n)
+    };
+    if language == "auto" {
+        let candidates: Vec<_> = routes.iter().map(|r| r.0).collect();
+        loop {
+            let block = read_block(input)?;
+            finished = block.is_empty();
+            first.extend(block);
+            if finished || first.len() >= 32000 {
+                if let Some((code, _)) = lid.detect(&first, &candidates) {
+                    language = code;
+                    break;
+                }
+                // Retain a short overlap for speech starting at the boundary.
+                first.drain(..first.len().saturating_sub(4000));
+            }
+            send(100, "auto\0\0")?;
+            if finished {
+                return Ok(());
+            }
+        }
+    }
+    let file = routes
+        .iter()
+        .find(|r| r.0 == language)
+        .ok_or("Language not installed")?
+        .1;
+    let model = load(file, threads)?;
+    let opts = Options {
+        beam: header[2].parse()?,
+        ..Default::default()
+    };
+    let mut session = Session::new(&model, &language, opts)?;
+    session.set_context(&[(prompt, 1.0)], 0.0);
+    let timestamps = header[3] == "1";
+    let mut text = String::new();
+    let mut partial = String::new();
+    loop {
+        let block = if !first.is_empty() {
+            std::mem::take(&mut first)
+        } else {
+            let block = read_block(input)?;
+            finished = block.is_empty();
+            block
+        };
+        let before = text.len();
+        let mut events = session.push(&block);
+        if finished {
+            events.extend(session.finish());
+        }
+        for event in events {
+            match event {
+                Event::Commit(words) => {
+                    append(&mut text, &words, timestamps);
+                    partial.clear();
+                }
+                Event::Partial { open, tail } => {
+                    partial.clear();
+                    append(&mut partial, &open, false);
+                    append(&mut partial, &tail, false);
+                }
+                // Reformatting text already inserted into an editor would undo user edits.
+                Event::Replace(words) if header[1] == "preview" && !timestamps => {
+                    text.clear();
+                    append(&mut text, &words, false);
+                }
+                _ => {}
+            }
+        }
+        let delta = if finished { &text } else { &text[before..] };
+        send(100, &format!("{language}\0{delta}\0{partial}"))?;
+        if finished {
+            return Ok(());
+        }
+    }
 }
 
 fn run() -> Result<()> {
@@ -92,9 +191,19 @@ fn run() -> Result<()> {
         let [lang, samples, beam, times, size] = fields.as_slice() else {
             return Err("bad request".into());
         };
-        let total: usize = samples.parse()?;
         let mut prompt = vec![0; size.parse()?];
         input.read_exact(&mut prompt)?;
+        if matches!(*samples, "typing" | "preview") {
+            return live(
+                &mut input,
+                &routes,
+                &lid,
+                threads,
+                &fields,
+                std::str::from_utf8(&prompt)?,
+            );
+        }
+        let total: usize = samples.parse()?;
         let mut remaining = total;
         let mut pcm = Vec::new();
         let mut language = lang.to_string();

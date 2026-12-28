@@ -141,7 +141,7 @@ class AudioRecorder: NSObject, ObservableObject {
         notificationSound = sound
     }
     
-    func startRecording(sessionID: UUID = UUID()) {
+    func startRecording(sessionID: UUID = UUID(), onSamples: (([Float]) -> Void)? = nil) {
         // Everything below costs CoreAudio HAL round-trips (device queries,
         // AudioQueue start for the notification sound) — 20-35 ms that used to
         // block the main thread right when the indicator appear animation
@@ -164,11 +164,11 @@ class AudioRecorder: NSObject, ObservableObject {
             
             let requiresConnection = MicrophoneService.shared.isActiveMicrophoneRequiresConnection()
             self.updateRecordingState(isRecording: false, isConnecting: requiresConnection)
-            self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID)
+            self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID, onSamples: onSamples)
         }
     }
     
-    private func performStart(activeMic: MicrophoneService.AudioDevice?, monitorConnection: Bool, sessionID: UUID) {
+    private func performStart(activeMic: MicrophoneService.AudioDevice?, monitorConnection: Bool, sessionID: UUID, onSamples: (([Float]) -> Void)?) {
         guard recordingSession == nil else { return }
         
         let fileURL = temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
@@ -186,7 +186,7 @@ class AudioRecorder: NSObject, ObservableObject {
         #endif
         
         do {
-            let session = try PCMRecordingSession(url: fileURL) { [weak self] error in
+            let session = try PCMRecordingSession(url: fileURL, onSamples: onSamples) { [weak self] error in
                 self?.workQueue.async {
                     guard let self, self.currentRecordingURL == fileURL else { return }
                     _ = self.performStop(discard: false)

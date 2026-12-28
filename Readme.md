@@ -33,9 +33,19 @@ Or from [GitHub releases page](https://github.com/Starmel/OpenSuperWhisper/relea
 
 ## Using tinyASR
 
-Choose **Settings → Model → tinyASR** or select tinyASR during first launch. Search for a language and download its pack. For example, English, Russian and Ukrainian share a 33.4 MB pack. The first download adds about 6.5 MB for Silero VAD, TinyLID and TinyPar. The app verifies each archive before installation.
+Choose **Settings → Model → tinyASR** or select tinyASR during first launch. Search **Languages** and choose **Download & Use**. If the language is already available, choose **Use**. The **Packs** tab lists the shared downloads and lets you remove them. For example, English, Russian and Ukrainian share a 33.4 MB pack. The first download adds about 6.5 MB for Silero VAD, TinyLID and TinyPar. The app verifies each archive before installation.
 
-Choose a language in Settings or from the menu bar. **Auto-detect** selects one language per recording from all installed packs. Select a language explicitly to bypass detection or choose a writing system. The app remembers that choice for future automatic detection. Both recorded dictation and dropped files run locally. The helper keeps the last model loaded until you switch engines or quit.
+Choose a language in Settings or from the menu bar. **Auto-detect** selects one language per recording from all installed packs. Select a language explicitly to bypass detection or choose a writing system. The app remembers that choice for future automatic detection. Both recorded dictation and dropped files run locally. The file decoder keeps its last model loaded. Each live recording has its own streaming session.
+
+| Dictation mode | While speaking | When you stop |
+| --- | --- | --- |
+| Live Typing (default) | The shortcut inserts confirmed phrases in the focused editor and shows tentative words in the indicator. | Only the remaining text is inserted. |
+| Live Preview | Follow the draft in the indicator. | Paste the finished transcript once. |
+| Standard | Record audio as usual. | Transcribe and paste after recording. |
+
+Live Typing uses Accessibility to write directly into supported text fields. Start with an unselected caret. Moving to a different field or moving the caret pauses insertion. Esc leaves text already inserted in place. If direct editing is unavailable, the indicator falls back to a preview. The full result remains in history after a successful recording. Auto-paste settings apply to shortcut dictation. The main window previews speech without typing into other apps.
+
+With Auto-detect, live recognition waits for an initial two-second audio sample and chooses a language once. For the quickest first preview, choose a language explicitly.
 
 <img src="docs/tinyasr.png" width="420" alt="tinyASR language packs and automatic language selection">
 
@@ -76,7 +86,7 @@ Contributions are welcome! Please feel free to submit pull requests or create is
 
 ### Contribution TODO list
 
-- [ ] Streaming transcription
+- [x] Streaming transcription with tinyASR
 - [ ] Custom dictionary / keyword boosting ([#19](https://github.com/Starmel/OpenSuperWhisper/issues/19))
 - [ ] Intel macOS compatibility ([#15](https://github.com/Starmel/OpenSuperWhisper/issues/15))
 - [ ] Agent mode ([#14](https://github.com/Starmel/OpenSuperWhisper/issues/14))

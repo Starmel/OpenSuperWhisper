@@ -27,6 +27,62 @@ class IndicatorViewModel: ObservableObject {
     @Published var isBlinking = false
     @Published var isConfirmingCancel = false
     @Published var recorder: AudioRecorder = .shared
+    let mode = TinyDictationMode.current
+    @Published private(set) var liveText = ""
+    @Published private(set) var liveStatus = ""
+    private var live: TinyLiveSession?
+    private var target: TinyTypingTarget?
+    private var output: TinyLiveOutput?
+    private var committed = ""
+
+    private func beginLive(_ id: UUID) {
+        guard mode != .standard else { return }
+        live = TinyLiveSession(mode: mode) { [weak self] delta, partial in
+            guard let self, self.recordingSessionID == id, self.live != nil else { return }
+            self.committed = String((self.committed + delta).suffix(160))
+            self.output?.append(delta)
+            if self.output?.stopped == true { self.liveStatus = "Typing paused · check history" }
+            self.liveText = String((self.committed + " " + partial).suffix(180))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    // Resolve the AX target only after capture is queued. A slow editor must
+    // not make the microphone lose the start of the first word.
+    private func configureLiveOutput() {
+        guard live != nil else { return }
+        if AppPreferences.shared.autoPasteTranscription {
+            target = TinyTypingTarget()
+            if mode == .typing, let target, target.writable {
+                output = TinyLiveOutput(write: target.append)
+            }
+        }
+        liveStatus = output != nil ? "Live Typing" : "Live Preview"
+        if target == nil && AppPreferences.shared.autoPasteTranscription {
+            liveStatus = "Preview · saved to history only"
+        }
+    }
+
+    private func endLive() {
+        live?.cancel()
+        live = nil
+        target = nil
+        output = nil
+        committed = ""
+        liveText = ""
+    }
+
+    private func deliver(_ text: String) {
+        guard live != nil else { insertText(text); return }
+        let prefs = AppPreferences.shared
+        if let output {
+            output.complete(Self.applyPostProcessing(text))
+        } else if target?.isCurrent == true {
+            insertText(text)
+            return
+        }
+        if prefs.autoCopyToClipboard { ClipboardUtil.copyToClipboard(Self.applyPostProcessing(text)) }
+    }
     
     var recordingStartedAt: Date?
     
@@ -118,6 +174,7 @@ class IndicatorViewModel: ObservableObject {
     }
 
     func resetAfterRecordingFailure() {
+        endLive()
         RecordingSessionController.shared.finish(recordingSessionID)
         recordingSessionID = nil
         state = .idle
@@ -151,7 +208,9 @@ class IndicatorViewModel: ObservableObject {
         startBlinking()
         recordingStartedAt = Date()
         
-        recorder.startRecording(sessionID: id)
+        beginLive(id)
+        recorder.startRecording(sessionID: id, onSamples: live?.push)
+        configureLiveOutput()
     }
     
     func handleCancelRequest() -> Bool {
@@ -196,7 +255,7 @@ class IndicatorViewModel: ObservableObject {
         resetCancelConfirmation()
         stopBlinking()
         
-        if isTranscriptionBusy {
+        if live == nil && isTranscriptionBusy {
             // The engine is busy with another transcription: keep the user's audio
             // and put it into the queue instead of deleting it.
             Task { [weak self] in
@@ -241,12 +300,21 @@ class IndicatorViewModel: ObservableObject {
                     throw CancellationError()
                 }
 
-                let text = try await transcriptionService.transcribeAudio(
-                    url: tempURL,
-                    settings: Settings(),
-                    operationID: sessionID,
-                    pcmSamples: audio.samples
-                )
+                let text: String
+                if let live {
+                    do {
+                        text = try await live.finish()
+                    } catch {
+                        try Task.checkCancellation()
+                        // The original recording is intact. Retry offline, but never
+                        // re-paste a different transcript over already committed text.
+                        text = try await transcriptionService.transcribeAudio(
+                            url: tempURL, settings: Settings(), operationID: sessionID, pcmSamples: audio.samples)
+                    }
+                } else {
+                    text = try await transcriptionService.transcribeAudio(
+                        url: tempURL, settings: Settings(), operationID: sessionID, pcmSamples: audio.samples)
+                }
                 try Task.checkCancellation()
                 guard self.decodingSessionID == sessionID else {
                     throw CancellationError()
@@ -277,7 +345,7 @@ class IndicatorViewModel: ObservableObject {
 
                     try Task.checkCancellation()
                     guard self.decodingSessionID == sessionID else { throw CancellationError() }
-                    insertText(text)
+                    deliver(text)
                     print("Transcription result: \(text)")
                 }
             } catch is CancellationError {
@@ -309,6 +377,7 @@ class IndicatorViewModel: ObservableObject {
 
     private func finishDecoding(sessionID: UUID) {
         guard decodingSessionID == sessionID else { return }
+        endLive()
         decodingSessionID = nil
         decodingTask = nil
         RecordingSessionController.shared.finish(recordingSessionID)
@@ -364,6 +433,7 @@ class IndicatorViewModel: ObservableObject {
     }
 
     func cleanup() {
+        endLive()
         stopBlinking()
         resetCancelConfirmation()
         recordingStartedAt = nil
@@ -373,6 +443,7 @@ class IndicatorViewModel: ObservableObject {
     }
 
     func cancelRecording() {
+        endLive()
         hideTimer?.invalidate()
         hideTimer = nil
 
@@ -449,6 +520,12 @@ struct IndicatorWindow: View {
     /// need margins, otherwise the card edges are visibly clipped mid-animation.
     static let cardSize = CGSize(width: 200, height: 36)
     static let windowSize = CGSize(width: 256, height: 96)
+    static func panelSize(_ mode: TinyDictationMode) -> CGSize {
+        mode == .standard ? windowSize : CGSize(width: 440, height: 154)
+    }
+    static func contentSize(_ mode: TinyDictationMode) -> CGSize {
+        mode == .standard ? cardSize : CGSize(width: 380, height: 94)
+    }
     static let appearOffset: CGFloat = 20
     static let appearInitialScale: CGFloat = 0.5
     
@@ -488,6 +565,15 @@ struct IndicatorWindow: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.orange)
                             .transition(.opacity)
+                    } else if viewModel.mode != .standard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(viewModel.liveStatus)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(viewModel.liveText.isEmpty ? "Listening…" : viewModel.liveText)
+                                .lineLimit(3).truncationMode(.head)
+                                .font(.system(size: 14, weight: .medium))
+                        }
                     } else {
                         Text("Recording...")
                             .font(.system(size: 13, weight: .semibold))
@@ -537,7 +623,7 @@ struct IndicatorWindow: View {
             }
         }
         .padding(.horizontal, 24)
-        .frame(height: Self.cardSize.height)
+        .frame(height: Self.contentSize(viewModel.mode).height)
         .background {
             rect
                 .fill(backgroundColor)
@@ -552,11 +638,11 @@ struct IndicatorWindow: View {
             }
         }
         .clipShape(rect)
-        .frame(width: Self.cardSize.width)
+        .frame(width: Self.contentSize(viewModel.mode).width)
         // The ideal size of the root view must match the panel: NSHostingView
         // resizes the window down to SwiftUI's ideal size, and a window sized
         // to the bare card clips the appear offset, bounce overshoot and shadow.
-        .frame(width: Self.windowSize.width, height: Self.windowSize.height)
+        .frame(width: Self.panelSize(viewModel.mode).width, height: Self.panelSize(viewModel.mode).height)
         // The appear/hide animation is NOT done in SwiftUI on purpose:
         // animating scaleEffect/offset/opacity re-rasterizes the card (material
         // + gradients + shadow) on the CPU every frame and stalls the main

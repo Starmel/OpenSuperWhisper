@@ -17,6 +17,10 @@ final class TinyASRTests: XCTestCase {
         let pack = try XCTUnwrap(TinyCatalog.packs.first { $0.id == "en-ru-uk.tzf" })
         XCTAssertEqual(Set(TinyCatalog.languages([pack, pack])), ["auto", "en", "ru", "uk"])
         XCTAssertEqual(TinyCatalog.languages([]), ["auto"])
+        XCTAssertEqual(TinyCatalog.pack(for: "ru", installed: [])?.id, pack.id)
+        let other = try XCTUnwrap(TinyCatalog.packs.first { $0.id == "en-km.tzf" })
+        XCTAssertEqual(TinyCatalog.pack(for: "en", installed: [other])?.id, other.id)
+        XCTAssertNil(TinyCatalog.pack(for: "unknown", installed: [pack]))
         XCTAssertNotEqual(TinyCatalog.name("zh-Hans"), TinyCatalog.name("zh-Hant"))
     }
 
@@ -31,14 +35,18 @@ final class TinyASRTests: XCTestCase {
         XCTAssertFalse(asset.exists(in: directory))
     }
 
-    private func engine() async throws -> TinyASREngine {
+    private func fixtureDirectory() async throws -> URL {
         let folder = root.appendingPathComponent(".build/tiny-test/models")
         if ProcessInfo.processInfo.environment["OSW_TEST_TINYASR"] == "1" {
             let pack = try XCTUnwrap(TinyCatalog.packs.first { $0.id == "en-ru-uk.tzf" })
             try await TinyInstaller.install(pack, in: folder) { _ in }
         }
         try XCTSkipUnless(FileManager.default.fileExists(atPath: folder.path), "Set TEST_RUNNER_OSW_TEST_TINYASR=1 to download test weights.")
-        let engine = TinyASREngine(directory: folder)
+        return folder
+    }
+
+    private func engine() async throws -> TinyASREngine {
+        let engine = TinyASREngine(directory: try await fixtureDirectory())
         try await engine.initialize()
         return engine
     }
@@ -87,5 +95,87 @@ final class TinyASRTests: XCTestCase {
         let text = try await service.transcribeAudio(url: missing, settings: settings, pcmSamples: samples)
         XCTAssertTrue(text.contains("->") && text.lowercased().contains("country"), text)
         await service.shutdown()
+    }
+
+    @MainActor
+    func testLiveOutputAppendsOnlyFinalSuffixAndStopsOnLostFocus() {
+        var received = ""
+        var canInsert = true
+        let output = TinyLiveOutput { text in
+            guard canInsert else { return false }
+            received += text
+            return true
+        }
+        output.append("Привет")
+        output.complete("Привет, мир!")
+        output.complete("Привет, мир!")
+        XCTAssertEqual(received, "Привет, мир!")
+        canInsert = false
+        output.append(" Lost focus")
+        canInsert = true
+        output.complete("Привет, мир! Lost focus")
+        XCTAssertTrue(output.stopped)
+        XCTAssertEqual(received, "Привет, мир!")
+    }
+
+    @MainActor
+    func testLiveRecognitionBeforeStopAndNoDuplicateInsertion() async throws {
+        let directory = try await fixtureDirectory()
+        let engine = TinyASREngine(directory: directory)
+        for mode in [TinyDictationMode.typing, .preview] {
+            var settings = Settings()
+            settings.selectedLanguage = mode == .typing ? "ru" : "auto"
+            settings.initialPrompt = ""
+            settings.showTimestamps = false
+            settings.useBeamSearch = false
+            let url = root.appendingPathComponent("OpenSuperWhisperTests/Fixtures/long_ru.m4a")
+            let audio = try await engine.convertAudioToPCM(fileURL: url)
+            let pcm = try XCTUnwrap(audio)
+            XCTAssertGreaterThanOrEqual(pcm.count, 320000)
+            guard pcm.count >= 320000 else { return }
+            var seenPartial = false
+            var received = ""
+            let output = TinyLiveOutput { received += $0; return true }
+            let stream = TinyLiveSession(mode: mode, settings: settings, directory: directory) { delta, partial in
+                if !partial.isEmpty { seenPartial = true }
+                if mode == .typing { output.append(delta) }
+            }
+            // Feed a complete sentence, with enough following speech for a commit.
+            for index in stride(from: 0, to: 320000, by: 3200) {
+                stream.push(Array(pcm[index..<(index + 3200)]))
+            }
+            for _ in 0..<1500 {
+                if seenPartial && (mode == .preview || !received.isEmpty) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(seenPartial)
+            XCTAssertEqual(received.isEmpty, mode == .preview)
+            let result = try await stream.finish()
+            XCTAssertTrue(result.lowercased().contains("сегодня"), result)
+            if mode == .typing {
+                output.complete(result)
+                XCTAssertEqual(received, result)
+            }
+        }
+    }
+
+    func testLiveSilenceAndCancellation() async throws {
+        let directory = try await fixtureDirectory()
+        var settings = Settings()
+        settings.selectedLanguage = "auto"
+        let stream = TinyLiveSession(mode: .preview, settings: settings, directory: directory) { _, _ in
+            XCTFail("Silence produced text")
+        }
+        stream.push(Array(repeating: 0, count: 16000))
+        let result = try await stream.finish()
+        XCTAssertTrue(result.isEmpty)
+        let cancelled = TinyLiveSession(mode: .typing, settings: settings, directory: directory) { _, _ in
+            XCTFail("Late result")
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.finish()
+            XCTFail("Cancelled stream completed")
+        } catch { XCTAssertTrue(error is CancellationError) }
     }
 }

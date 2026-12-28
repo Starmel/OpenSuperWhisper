@@ -86,7 +86,7 @@ final class TinyASREngine: SampleTranscribing, PCMConverting, ReportingProgress 
     }
 }
 
-private final class TinyWorker {
+final class TinyWorker {
     let process = Process()
     let preferences = AppPreferences.shared.tinyVariants
     private let input = Pipe()
@@ -123,16 +123,30 @@ private final class TinyWorker {
     deinit { stop() }
 
     // Framing is documented in TinyASR/src/main.rs. One request at a time.
-    func recognize(_ samples: [Float], settings: Settings, progress: (Float) -> Void) throws -> String {
+    func begin(_ mode: String, settings: Settings) throws {
         let prompt = Data(settings.initialPrompt.utf8)
         let beam = settings.useBeamSearch ? max(1, min(10, settings.beamSize)) : 4
-        let header = "\(settings.selectedLanguage) \(samples.count) \(beam) \(settings.showTimestamps ? 1 : 0) \(prompt.count)\n"
+        let header = "\(settings.selectedLanguage) \(mode) \(beam) \(settings.showTimestamps ? 1 : 0) \(prompt.count)\n"
         let sink = input.fileHandleForWriting
         try sink.write(contentsOf: Data(header.utf8))
         try sink.write(contentsOf: prompt)
-        try samples.withUnsafeBytes { bytes in
-            try sink.write(contentsOf: bytes)
+    }
+
+    func stream(_ samples: [Float]) throws -> (language: String, committed: String, partial: String) {
+        let sink = input.fileHandleForWriting
+        var count = UInt32(samples.count).littleEndian
+        try withUnsafeBytes(of: &count) { try sink.write(contentsOf: $0) }
+        if !samples.isEmpty {
+            try samples.withUnsafeBytes { try sink.write(contentsOf: $0) }
         }
+        let fields = try response(progress: { _ in }).components(separatedBy: "\0")
+        guard fields.count == 3 else { throw TinyFailure("Invalid live transcription.") }
+        return (fields[0], fields[1], fields[2])
+    }
+
+    func recognize(_ samples: [Float], settings: Settings, progress: (Float) -> Void) throws -> String {
+        try begin(String(samples.count), settings: settings)
+        try samples.withUnsafeBytes { try input.fileHandleForWriting.write(contentsOf: $0) }
         let result = try response(progress: progress)
         guard let separator = result.firstIndex(of: "\n") else { throw TinyFailure("Invalid tinyASR result.") }
         let language = result[..<separator].prefix(2)

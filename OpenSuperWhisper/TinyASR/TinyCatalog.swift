@@ -37,6 +37,12 @@ enum TinyCatalog {
         return packs.filter { $0.exists(in: directory) }
     }
 
+    // A language can occur in several models. Reuse an installed pack before
+    // suggesting the preferred one from the manifest.
+    static func pack(for code: String, installed: [TinyAsset]) -> TinyAsset? {
+        installed.first { $0.languages.contains(code) } ?? packs.first { $0.languages.contains(code) }
+    }
+
     static func languages(_ packs: [TinyAsset]) -> [String] {
         ["auto"] + Set(packs.flatMap(\.languages)).sorted { name($0) < name($1) }
     }

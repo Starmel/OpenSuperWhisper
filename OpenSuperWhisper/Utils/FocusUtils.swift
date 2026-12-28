@@ -49,7 +49,7 @@ class FocusUtils {
     /// indicator appears with a multi-second lag. Cap each call instead.
     private static let axCallTimeoutSeconds: Float = 0.25
     
-    private static func getFocusedElement() -> AXUIElement? {
+    static func getFocusedElement() -> AXUIElement? {
         let systemElement = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemElement, axCallTimeoutSeconds)
         

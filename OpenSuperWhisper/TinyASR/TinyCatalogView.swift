@@ -57,6 +57,31 @@ struct TinyCatalogView: View {
     @Binding var language: String
     @State private var query = ""
     @State private var removal: TinyAsset?
+    @State private var showPacks = false
+    @State private var pendingLanguage: String?
+    @AppStorage(TinyDictationMode.key) private var mode = TinyDictationMode.typing
+
+    private var languages: [String] {
+        let local = Locale.preferredLanguages.first?.prefix(2) ?? "en"
+        let available = Set(store.installed.flatMap(\.languages))
+        func rank(_ code: String) -> Int {
+            if available.contains(code) { return 0 }
+            return code.hasPrefix(local) ? 1 : 2
+        }
+        return TinyCatalog.languages(TinyCatalog.packs).dropFirst().filter { code in
+            query.isEmpty || code.localizedCaseInsensitiveContains(query) ||
+                TinyCatalog.name(code).localizedCaseInsensitiveContains(query) ||
+                Locale.current.localizedString(forIdentifier: code)?.localizedCaseInsensitiveContains(query) == true
+        }.sorted { rank($0) < rank($1) }
+    }
+
+    private var modeDescription: String {
+        switch mode {
+        case .standard: return "Transcribe after recording stops."
+        case .preview: return "See words as you speak. Paste once when you stop."
+        case .typing: return "Dictate with the shortcut to insert confirmed phrases in supported fields. Esc leaves inserted text in place."
+        }
+    }
 
     private var visible: [TinyAsset] {
         let local = Locale.preferredLanguages.first?.prefix(2) ?? "en"
@@ -80,15 +105,28 @@ struct TinyCatalogView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Picker("Dictation mode", selection: $mode) {
+                ForEach(TinyDictationMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            Text(modeDescription)
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if mode != .standard && !AppPreferences.shared.autoPasteTranscription {
+                Text("Auto-paste is off. Only a preview will be shown.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Divider()
             HStack {
-                Label("Language packs", systemImage: "waveform")
-                    .font(.headline)
+                Picker("Browse", selection: $showPacks) {
+                    Text("Languages").tag(false)
+                    Text("Packs").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 198)
                 Spacer()
-                Text("\(store.installed.count) of \(TinyCatalog.packs.count) installed")
+                Text("\(store.installed.count) of \(TinyCatalog.packs.count) packs installed")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("Works offline. Auto-detect chooses one language per recording from installed packs.")
-                .font(.callout).foregroundStyle(.secondary)
             if store.installed.isEmpty {
                 Text("The first download includes 6.5 MB of shared speech and language tools.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -97,6 +135,10 @@ struct TinyCatalogView: View {
                     ForEach(TinyCatalog.languages(store.installed), id: \.self) { code in
                         Text(TinyCatalog.name(code)).tag(code)
                     }
+                }
+                if language == "auto" {
+                    Text("Detect one language per recording from installed packs.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack {
@@ -111,14 +153,29 @@ struct TinyCatalogView: View {
             if let error = store.error {
                 Text(error).font(.callout).foregroundStyle(.red)
             }
-            if visible.isEmpty { Text("No matching languages").foregroundStyle(.secondary) }
+            if showPacks ? visible.isEmpty : languages.isEmpty {
+                Text("No matching languages").foregroundStyle(.secondary)
+            }
             LazyVStack(spacing: 8) {
-                ForEach(visible) { pack in
-                    row(pack)
+                if showPacks {
+                    ForEach(visible) { pack in row(pack) }
+                } else {
+                    ForEach(languages, id: \.self) { code in
+                        if let pack = TinyCatalog.pack(for: code, installed: store.installed) {
+                            row(pack, code: code)
+                        }
+                    }
                 }
             }
             Link("tinyASR · GPLv3+ · Source and licenses", destination: URL(string: "https://github.com/dkaraush/tinyasr")!)
                 .font(.caption)
+        }
+        .onChange(of: store.downloading) { _, value in
+            guard value == nil, let pendingLanguage else { return }
+            if TinyCatalog.languages(store.installed).contains(pendingLanguage) {
+                language = pendingLanguage
+            }
+            self.pendingLanguage = nil
         }
         .onChange(of: store.installed.map(\.id)) { _, _ in
             if !TinyCatalog.languages(store.installed).contains(language) { language = "auto" }
@@ -132,9 +189,12 @@ struct TinyCatalogView: View {
         }
     }
 
-    private func row(_ pack: TinyAsset) -> some View {
+    private func row(_ pack: TinyAsset, code: String? = nil) -> some View {
         let installed = store.installed.contains { $0.id == pack.id }
-        let title = pack.languages.map(TinyCatalog.name).joined(separator: ", ")
+        let title = code.map(TinyCatalog.name) ?? pack.languages.map(TinyCatalog.name).joined(separator: ", ")
+        let size = ByteCountFormatter.string(fromByteCount: pack.bytes, countStyle: .file)
+        let detail = code != nil && pack.languages.count > 1
+            ? " · " + pack.languages.joined(separator: " / ").uppercased() : ""
         return HStack(spacing: 12) {
             Image(systemName: installed ? "checkmark.circle.fill" : "globe")
                 .font(.title2).foregroundStyle(installed ? Color.green : Color.secondary)
@@ -143,19 +203,25 @@ struct TinyCatalogView: View {
                 if store.downloading == pack.id {
                     ProgressView(value: store.progress)
                 } else {
-                    Text(installed ? "Installed" : ByteCountFormatter.string(fromByteCount: pack.bytes, countStyle: .file))
+                    Text((installed ? "Installed" : size) + detail)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            if installed {
+            if installed, let code {
+                Button(language == code ? "Selected" : "Use") { language = code }
+                    .disabled(language == code)
+            } else if installed {
                 Button { removal = pack } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless).accessibilityLabel("Remove \(title)")
                     .disabled(store.downloading != nil)
             } else if store.downloading == pack.id {
                 Button("Cancel") { store.cancel() }
             } else {
-                Button("Download") { store.download(pack) }.disabled(store.downloading != nil)
+                Button(code == nil ? "Download" : "Download & Use") {
+                    pendingLanguage = code
+                    store.download(pack)
+                }.disabled(store.downloading != nil)
             }
         }
         .padding(12)
