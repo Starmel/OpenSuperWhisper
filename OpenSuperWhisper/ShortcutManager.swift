@@ -19,9 +19,6 @@ class ShortcutManager {
     private var triggerPermissions: PermissionsManager?
     private var permissionSubscription: AnyCancellable?
     private var activeVm: IndicatorViewModel?
-    private var holdWorkItem: DispatchWorkItem?
-    private let holdThreshold: TimeInterval = 0.3
-    private var holdMode = false
     private var useModifierOnlyHotkey = false
     private var useMouseButtonHotkey = false
 
@@ -62,7 +59,6 @@ class ShortcutManager {
 
     @objc private func indicatorWindowDidHide() {
         activeVm = nil
-        holdMode = false
     }
     
     @objc private func hotkeySettingsChanged() {
@@ -141,12 +137,12 @@ class ShortcutManager {
     }
     
     private func handleKeyDown() {
-        holdWorkItem?.cancel()
-        holdMode = false
-        
         let session = RecordingSessionController.shared
         if session.hasSession {
-            session.requestStop()
+            // Hold to Record stops on key up, so key down never stops.
+            if !AppPreferences.shared.holdToRecord {
+                session.requestStop()
+            }
             return
         }
         guard activeVm == nil else { return }
@@ -158,11 +154,6 @@ class ShortcutManager {
             let anchorPoint = await Self.resolveAnchorPoint(timeoutNanoseconds: 150_000_000)
             let point = FocusUtils.chooseIndicatorPoint(resolvedInputAnchor: anchorPoint, cursorPosition: cursorPosition)
             IndicatorWindowManager.shared.presentWindow(for: vm, nearPoint: point)
-        }
-        if AppPreferences.shared.holdToRecord && session.isCapturing {
-            let workItem = DispatchWorkItem { [weak self] in self?.holdMode = true }
-            holdWorkItem = workItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + holdThreshold, execute: workItem)
         }
     }
 
@@ -198,16 +189,9 @@ class ShortcutManager {
     }
     
     private func handleKeyUp() {
-        holdWorkItem?.cancel()
-        holdWorkItem = nil
-        
-        let holdToRecordEnabled = AppPreferences.shared.holdToRecord
-        
-        Task { @MainActor in
-            if holdToRecordEnabled && self.holdMode && self.activeVm != nil {
-                IndicatorWindowManager.shared.stopRecording()
-            }
-            self.holdMode = false
+        let session = RecordingSessionController.shared
+        if AppPreferences.shared.holdToRecord && session.isCapturing {
+            session.requestStop()
         }
     }
 }

@@ -1280,7 +1280,7 @@ struct SettingsView: View {
                                 .background(Color(.textBackgroundColor).opacity(0.5))
                                 .cornerRadius(8)
 
-                                Text("One-tap to toggle recording")
+                                Text("This key triggers recording. Hold to Record below sets whether you hold it or press it twice.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
 
@@ -1310,7 +1310,7 @@ struct SettingsView: View {
                                 .background(Color(.textBackgroundColor).opacity(0.5))
                                 .cornerRadius(8)
 
-                                Text("Click to toggle recording, or hold when Hold to Record is on. The left and right buttons are reserved — pick the middle or an extra (thumb) button.")
+                                Text("Hold the button to record when Hold to Record is on; otherwise click to start and click again to stop. The left and right buttons are reserved — pick the middle or an extra (thumb) button.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
 
@@ -1360,7 +1360,9 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Hold to Record")
                                     .font(.subheadline)
-                                Text("Hold the shortcut to record, release to stop")
+                                Text(viewModel.holdToRecord
+                                     ? "Records only while the shortcut is held. Releasing it stops, even after a quick tap."
+                                     : "Press the shortcut once to start and again to stop. Releasing it does nothing.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
