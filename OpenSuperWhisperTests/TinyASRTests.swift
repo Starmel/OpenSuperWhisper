@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import XCTest
 @testable import OpenSuperWhisper
 
@@ -116,6 +117,51 @@ final class TinyASRTests: XCTestCase {
         output.complete("Привет, мир! Lost focus")
         XCTAssertTrue(output.stopped)
         XCTAssertEqual(received, "Привет, мир!")
+    }
+
+    @MainActor
+    func testTerminalPasteWithoutCaretCoalescesBurstsAndRestoresClipboard() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        var pasted = [String]()
+        let delivery = DictationPasteboard(board: board) {
+            pasted.append(board.string(forType: .string) ?? "")
+        }
+        let output = TinyLiveOutput(ready: { delivery.nextPaste == nil }) { text in
+            delivery.insert(text)
+            return true
+        }
+        output.append("Первая фраза.")
+        output.append(" Вторая")
+        output.append(" фраза.")
+        XCTAssertEqual(pasted, ["Первая фраза."])
+        output.complete("Первая фраза. Вторая фраза. Конец.")
+        XCTAssertEqual(pasted, ["Первая фраза.", " Вторая фраза. Конец."])
+        try await Task.sleep(for: .seconds(ClipboardUtil.clipboardRestoreDelay + 0.15))
+        XCTAssertEqual(board.string(forType: .string), "original")
+    }
+
+    @MainActor
+    func testShortDictationPastesOnceAndKeepsNewUserCopy() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var pasted = [String]()
+        let delivery = DictationPasteboard(board: board) {
+            pasted.append(board.string(forType: .string) ?? "")
+        }
+        let output = TinyLiveOutput { text in
+            delivery.insert(text)
+            return true
+        }
+        output.complete("Привет!")
+        output.complete("Привет!")
+        delivery.keepTranscript("Привет!")
+        XCTAssertEqual(pasted, ["Привет!"])
+        board.clearContents()
+        board.setString("copied elsewhere", forType: .string)
+        try await Task.sleep(for: .seconds(ClipboardUtil.clipboardRestoreDelay + 0.15))
+        XCTAssertEqual(board.string(forType: .string), "copied elsewhere")
     }
 
     @MainActor

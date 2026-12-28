@@ -43,7 +43,7 @@ Choose a language in Settings or from the menu bar. **Auto-detect** selects one 
 | Live Preview | Follow the draft in the indicator. | Paste the finished transcript once. |
 | Standard | Record audio as usual. | Transcribe and paste after recording. |
 
-Live Typing uses Accessibility to write directly into supported text fields. Start with an unselected caret. Moving to a different field or moving the caret pauses insertion. Esc leaves text already inserted in place. If direct editing is unavailable, the indicator falls back to a preview. The full result remains in history after a successful recording. Auto-paste settings apply to shortcut dictation. The main window previews speech without typing into other apps.
+Live Typing uses the standard macOS paste shortcut for confirmed phrases. It checks the original app and, where available, its window, focused field and caret. Keep the intended editor focused throughout dictation. In Herdr Desktop, stay in the same terminal pane because terminal cursor positions do not track text offsets. Esc leaves text already inserted in place. The previous clipboard is restored unless you copied something else or enabled Copy to Clipboard. The full result remains in history after a successful recording. Auto-paste settings apply to shortcut dictation. The main window previews speech without typing into other apps.
 
 With Auto-detect, live recognition waits for an initial two-second audio sample and chooses a language once. For the quickest first preview, choose a language explicitly.
 

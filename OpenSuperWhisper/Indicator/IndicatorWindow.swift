@@ -33,6 +33,7 @@ class IndicatorViewModel: ObservableObject {
     private var live: TinyLiveSession?
     private var target: TinyTypingTarget?
     private var output: TinyLiveOutput?
+    private var livePasteboard: DictationPasteboard?
     private var committed = ""
 
     private func beginLive(_ id: UUID) {
@@ -53,8 +54,15 @@ class IndicatorViewModel: ObservableObject {
         guard live != nil else { return }
         if AppPreferences.shared.autoPasteTranscription {
             target = TinyTypingTarget()
-            if mode == .typing, let target, target.writable {
-                output = TinyLiveOutput(write: target.append)
+            if mode == .typing, let target {
+                let board = DictationPasteboard()
+                livePasteboard = board
+                output = TinyLiveOutput(ready: { (board.nextPaste ?? .now) <= .now }) { text in
+                    guard target.isCurrent, AppPreferences.shared.autoPasteTranscription else { return false }
+                    board.insert(text)
+                    target.didPaste(text)
+                    return true
+                }
             }
         }
         liveStatus = output != nil ? "Live Typing" : "Live Preview"
@@ -68,20 +76,30 @@ class IndicatorViewModel: ObservableObject {
         live = nil
         target = nil
         output = nil
+        livePasteboard = nil
         committed = ""
         liveText = ""
     }
 
-    private func deliver(_ text: String) {
+    private func deliver(_ text: String) async throws {
         guard live != nil else { insertText(text); return }
         let prefs = AppPreferences.shared
-        if let output {
-            output.complete(Self.applyPostProcessing(text))
+        let final = Self.applyPostProcessing(text)
+        if let output, let livePasteboard {
+            if let next = livePasteboard.nextPaste, next > .now {
+                try await Task.sleep(until: next, clock: .continuous)
+            }
+            try Task.checkCancellation()
+            output.complete(final)
+            if prefs.autoCopyToClipboard {
+                if output.inserted.isEmpty { ClipboardUtil.copyToClipboard(final) }
+                else { livePasteboard.keepTranscript(final) }
+            }
         } else if target?.isCurrent == true {
             insertText(text)
-            return
+        } else if prefs.autoCopyToClipboard {
+            ClipboardUtil.copyToClipboard(final)
         }
-        if prefs.autoCopyToClipboard { ClipboardUtil.copyToClipboard(Self.applyPostProcessing(text)) }
     }
     
     var recordingStartedAt: Date?
@@ -345,7 +363,7 @@ class IndicatorViewModel: ObservableObject {
 
                     try Task.checkCancellation()
                     guard self.decodingSessionID == sessionID else { throw CancellationError() }
-                    deliver(text)
+                    try await deliver(text)
                     print("Transcription result: \(text)")
                 }
             } catch is CancellationError {

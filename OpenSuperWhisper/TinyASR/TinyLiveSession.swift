@@ -78,74 +78,104 @@ final class TinyLiveSession {
     deinit { cancel() }
 }
 
-/// Never simulate keystrokes or manipulate the clipboard for a partial result.
-/// Only write into the original focused field at the expected caret position.
+/// Some editors expose a window or web area but no selected text range.
+/// Capture the best available target and use the same Cmd-V path as Standard.
 @MainActor
 final class TinyTypingTarget {
-    private let element: AXUIElement
     private let pid: pid_t
-    private var position: CFIndex
+    private let window: AXUIElement?
+    private let field: AXUIElement?
+    private var caret: CFIndex?
 
-    private static func selection(_ element: AXUIElement) -> CFRange? {
+    private static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func selection(_ element: AXUIElement?) -> CFRange? {
+        var value: CFTypeRef?
+        guard let element,
+              AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
-        guard AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0 else { return nil }
         return range
     }
 
+    private static func secure(_ element: AXUIElement?) -> Bool {
+        guard let element else { return false }
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value)
+        return value as? String == kAXSecureTextFieldSubrole
+    }
+
     init?() {
-        guard let element = FocusUtils.getFocusedElement(),
-              let range = Self.selection(element), range.location >= 0, range.length == 0 else { return nil }
-        var subrole: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        var pid: pid_t = 0
-        guard subrole as? String != kAXSecureTextFieldSubrole,
-              AXUIElementGetPid(element, &pid) == .success,
-              pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-        self.element = element
-        self.position = range.location
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = app.processIdentifier
+        let element = FocusUtils.getFocusedElement()
+        guard !Self.secure(element) else { return nil }
+        let range = Self.selection(element)
         self.pid = pid
+        self.window = Self.focusedWindow(pid)
+        // Herdr renders a terminal grid. Its accessibility cells and cursor
+        // offsets are not a persistent editable field or UTF-16 text positions.
+        let terminal = app.bundleIdentifier == "dev.herdr.app"
+        self.field = terminal ? nil : element
+        self.caret = !terminal && range?.length == 0 ? range?.location : nil
     }
 
     var isCurrent: Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let current = FocusUtils.getFocusedElement(), CFEqual(current, element),
-              let range = Self.selection(element) else { return false }
-        return range.location == position && range.length == 0
-    }
-
-    var writable: Bool {
-        var settable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success
-            && settable.boolValue
-    }
-
-    func append(_ text: String) -> Bool {
-        guard isCurrent, AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
-                                                     text as CFString) == .success else { return false }
-        position += text.utf16.count
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        if let window {
+            guard let current = Self.focusedWindow(pid), CFEqual(current, window) else { return false }
+        }
+        let current = FocusUtils.getFocusedElement()
+        guard !Self.secure(current) else { return false }
+        if let field, let current, !CFEqual(current, field) { return false }
+        if let caret, let selection = Self.selection(current) {
+            return selection.location == caret && selection.length == 0
+        }
         return true
+    }
+
+    func didPaste(_ text: String) {
+        if let caret { self.caret = caret + text.utf16.count }
     }
 }
 
 @MainActor
 final class TinyLiveOutput {
     private let write: (String) -> Bool
+    private let ready: () -> Bool
+    private var pending = ""
     private(set) var inserted = ""
     private(set) var stopped = false
 
-    init(write: @escaping (String) -> Bool) { self.write = write }
+    init(ready: @escaping () -> Bool = { true }, write: @escaping (String) -> Bool) {
+        self.ready = ready
+        self.write = write
+    }
 
     func append(_ delta: String) {
-        guard !stopped, !delta.isEmpty else { return }
-        guard write(delta) else { stopped = true; return }
-        inserted += delta
+        guard !stopped else { return }
+        pending += delta
+        guard !pending.isEmpty, ready() else { return }
+        flush()
     }
 
     func complete(_ text: String) {
-        guard text.hasPrefix(inserted) else { stopped = true; return }
-        append(String(text.dropFirst(inserted.count)))
+        guard !stopped, text.hasPrefix(inserted) else { stopped = true; return }
+        pending = String(text.dropFirst(inserted.count))
+        if !pending.isEmpty { flush() }
+    }
+
+    private func flush() {
+        guard write(pending) else { stopped = true; return }
+        inserted += pending
+        pending = ""
     }
 }

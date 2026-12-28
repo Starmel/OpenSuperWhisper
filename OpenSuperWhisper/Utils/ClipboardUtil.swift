@@ -65,7 +65,7 @@ class ClipboardUtil {
         return true
     }
     
-    private static func simulatePaste() {
+    fileprivate static func simulatePaste() {
         sendCmdV(postEvent: { $0.post(tap: .cghidEventTap) })
     }
     
@@ -251,5 +251,59 @@ class ClipboardUtil {
             }
         }
         return result
+    }
+}
+
+/// Keep the original clipboard across a burst of committed phrases. A new
+/// clipboard owner between pastes takes precedence over the previous snapshot.
+@MainActor
+final class DictationPasteboard {
+    private let board: NSPasteboard
+    private let paste: () -> Void
+    private var previous: ClipboardUtil.PasteboardContents?
+    private var ownedChange: Int?
+    private var lastPaste: ContinuousClock.Instant?
+
+    init(board: NSPasteboard = .general, paste: @escaping () -> Void = ClipboardUtil.simulatePaste) {
+        self.board = board
+        self.paste = paste
+    }
+
+    var nextPaste: ContinuousClock.Instant? {
+        lastPaste?.advanced(by: .milliseconds(350))
+    }
+
+    func insert(_ text: String) {
+        if board.changeCount != ownedChange {
+            previous = ClipboardUtil.saveCurrentPasteboardContents(from: board)
+        }
+        board.declareTypes([.string], owner: nil)
+        board.setString(text, forType: .string)
+        let change = board.changeCount
+        ownedChange = change
+        lastPaste = .now
+        paste()
+        restoreLater(change: change, keep: nil)
+    }
+
+    func keepTranscript(_ text: String) {
+        guard let change = ownedChange else { return }
+        restoreLater(change: change, keep: text)
+        // Supersede the pending restore without changing the pasteboard until
+        // the receiving app has consumed the last suffix.
+        ownedChange = nil
+    }
+
+    private func restoreLater(change: Int, keep: String?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + ClipboardUtil.clipboardRestoreDelay) { [self] in
+            guard board.changeCount == change else { return }
+            if let keep {
+                board.declareTypes([.string], owner: nil)
+                board.setString(keep, forType: .string)
+            } else if ownedChange == change {
+                if let previous { ClipboardUtil.restorePasteboardContents(previous, to: board) }
+                else { board.clearContents() }
+            }
+        }
     }
 }
