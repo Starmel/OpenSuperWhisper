@@ -13,6 +13,9 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 
+echo "Building tinyASR..."
+./Scripts/build-tinyasr.sh || exit 1
+
 echo "Building autocorrect-swift..."
 mkdir -p build
 CARGO_PROFILE_RELEASE_LTO=true \
@@ -29,13 +32,15 @@ if [[ $? -ne 0 ]]; then
 fi
 
 echo "Copying libomp.dylib..."
-cp /opt/homebrew/opt/libomp/lib/libomp.dylib ./build/libomp.dylib
+install -m 755 /opt/homebrew/opt/libomp/lib/libomp.dylib ./build/libomp.dylib || exit 1
 install_name_tool -id "@rpath/libomp.dylib" ./build/libomp.dylib
 codesign --force --sign - ./build/libomp.dylib
 
 # Build the app
 echo "Building OpenSuperWhisper..."
 BUILD_OUTPUT=$(xcodebuild -scheme OpenSuperWhisper -configuration Debug -jobs 8 -derivedDataPath build -quiet -destination 'platform=macOS,arch=arm64' -skipPackagePluginValidation -skipMacroValidation -UseModernBuildSystem=YES -clonedSourcePackagesDirPath SourcePackages -skipUnavailableActions CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO OTHER_CODE_SIGN_FLAGS="--entitlements OpenSuperWhisper/OpenSuperWhisper.entitlements" build 2>&1)
+
+BUILD_STATUS=$?
 
 # sudo gem install xcpretty
 if command -v xcpretty &> /dev/null
@@ -46,8 +51,18 @@ else
 fi
 
 # Check if build output contains BUILD FAILED or if the command failed
-if [[ $? -eq 0 ]] && [[ ! "$BUILD_OUTPUT" =~ "BUILD FAILED" ]]; then
+if [[ $BUILD_STATUS -eq 0 ]] && [[ ! "$BUILD_OUTPUT" =~ "BUILD FAILED" ]]; then
     echo "Building successful!"
+    if [[ "$CI" == "true" ]] && $JUST_BUILD; then
+        echo "Testing tinyASR helper and offline recognition..."
+        cargo test --locked --manifest-path TinyASR/Cargo.toml --target-dir build/tinyasr-target || exit 1
+        TEST_RUNNER_OSW_TEST_TINYASR=1 xcodebuild test -quiet \
+            -project OpenSuperWhisper.xcodeproj -scheme OpenSuperWhisper \
+            -destination 'platform=macOS,arch=arm64' -configuration Debug \
+            -derivedDataPath build -clonedSourcePackagesDirPath SourcePackages \
+            -parallel-testing-enabled NO -only-testing:OpenSuperWhisperTests/TinyASRTests \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" || exit 1
+    fi
     if $JUST_BUILD; then
         exit 0
     fi

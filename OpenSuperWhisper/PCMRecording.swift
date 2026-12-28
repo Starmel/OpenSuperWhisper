@@ -20,7 +20,10 @@ final class PCMRecordingWriter {
     private let output: AVAudioPCMBuffer
     private var channels: [[Float]]
 
-    init(url: URL, inputFormat: AVAudioFormat) throws {
+    private let onSamples: (([Float]) -> Void)?
+
+    init(url: URL, inputFormat: AVAudioFormat, onSamples: (([Float]) -> Void)? = nil) throws {
+        self.onSamples = onSamples
         self.url = url
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
               let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | inputFormat.channelCount) else {
@@ -82,11 +85,19 @@ final class PCMRecordingWriter {
             guard output.frameLength > 0 else { continue }
             try file.write(from: output)
             let data = output.int16ChannelData![0]
+            let start = channels[0].count
             let count = channels.count
             for channel in 0..<count {
                 for frame in 0..<Int(output.frameLength) {
                     channels[channel].append(Float(data[frame * count + channel]) / 32768)
                 }
+            }
+            if let onSamples {
+                let range = start..<channels[0].count
+                let mono = count == 1 ? Array(channels[0][range]) : range.map { frame in
+                    channels.reduce(Float.zero) { $0 + $1[frame] } / Float(count)
+                }
+                onSamples(mono)
             }
         }
     }
@@ -130,11 +141,11 @@ final class PCMRecordingSession {
     private var failure: Error?
     private let onFailure: (Error) -> Void
 
-    init(url: URL, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+    init(url: URL, onSamples: (([Float]) -> Void)? = nil, onFailure: @escaping (Error) -> Void = { _ in }) throws {
         self.onFailure = onFailure
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        writer = try PCMRecordingWriter(url: url, inputFormat: format)
+        writer = try PCMRecordingWriter(url: url, inputFormat: format, onSamples: onSamples)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {

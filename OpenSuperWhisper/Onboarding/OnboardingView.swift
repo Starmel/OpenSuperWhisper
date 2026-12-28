@@ -352,6 +352,9 @@ class OnboardingViewModel: ObservableObject {
 
 struct OnboardingView: View {
     @StateObject private var viewModel = OnboardingViewModel()
+    @ObservedObject private var tiny = TinyDownloads.shared
+    @State private var useTiny = false
+    @State private var tinyLanguage = "auto"
     @EnvironmentObject private var appState: AppState
     @State private var showError = false
     @State private var errorMessage = ""
@@ -376,25 +379,27 @@ struct OnboardingView: View {
                 }
                 .padding(.bottom, 8)
                 
-                // Language Selection
-                HStack(spacing: 8) {
-                    
-                    Picker("Language", selection: $viewModel.selectedLanguage) {
-                        ForEach(LanguageUtil.availableLanguages, id: \.self) { code in
-                            Text(LanguageUtil.languageNames[code] ?? code)
-                                .tag(code)
+                if !useTiny {
+                    // Language Selection
+                    HStack(spacing: 8) {
+
+                        Picker("Language", selection: $viewModel.selectedLanguage) {
+                            ForEach(LanguageUtil.availableLanguages, id: \.self) { code in
+                                Text(LanguageUtil.languageNames[code] ?? code)
+                                    .tag(code)
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .frame(width: 150)
                     }
-                    .pickerStyle(.menu)
-                    .frame(width: 150)
-                }
-                
-                if Settings.asianLanguages.contains(viewModel.selectedLanguage) {
-                    Toggle(isOn: $viewModel.useAsianAutocorrect) {
-                        Text("Use Asian Autocorrect")
-                            .font(.caption)
+
+                    if Settings.asianLanguages.contains(viewModel.selectedLanguage) {
+                        Toggle(isOn: $viewModel.useAsianAutocorrect) {
+                            Text("Use Asian Autocorrect")
+                                .font(.caption)
+                        }
+                        .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
                     }
-                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
                 }
             }
             .padding(20)
@@ -465,13 +470,23 @@ struct OnboardingView: View {
                             .font(.headline)
                             .fontWeight(.semibold)
                         
-                        Text("Download a model to get started")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        
-                        VStack(spacing: 8) {
-                            ForEach($viewModel.unifiedModels) { $model in
-                                OnboardingUnifiedModelItemView(model: $model, viewModel: viewModel)
+                        Picker("Engine", selection: $useTiny) {
+                            Text("Whisper & Parakeet").tag(false)
+                            Text("tinyASR").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(viewModel.isDownloading || tiny.downloading != nil)
+                        if useTiny {
+                            TinyCatalogView(language: $tinyLanguage)
+                        } else {
+                            Text("Download a model to get started")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+
+                            VStack(spacing: 8) {
+                                ForEach($viewModel.unifiedModels) { $model in
+                                    OnboardingUnifiedModelItemView(model: $model, viewModel: viewModel)
+                                }
                             }
                         }
                     }
@@ -497,7 +512,7 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(!viewModel.canContinue || viewModel.isDownloading)
+                .disabled(useTiny ? tiny.installed.isEmpty || tiny.downloading != nil : !viewModel.canContinue || viewModel.isDownloading)
             }
             .padding(16)
         }
@@ -526,6 +541,12 @@ struct OnboardingView: View {
     }
 
     private func handleContinueButtonTap() {
+        if useTiny {
+            AppPreferences.shared.selectedEngine = "tinyasr"
+            AppPreferences.shared.transcriptionLanguage = tinyLanguage
+            TranscriptionService.shared.reloadEngine()
+            NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
+        }
         appState.hasCompletedOnboarding = true
     }
 }

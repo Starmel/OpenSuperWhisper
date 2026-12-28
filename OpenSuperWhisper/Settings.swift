@@ -13,9 +13,10 @@ class SettingsViewModel: ObservableObject {
             AppPreferences.shared.selectedEngine = selectedEngine
             if selectedEngine == "whisper" {
                 loadAvailableModels()
-            } else {
+            } else if selectedEngine == "fluidaudio" {
                 initializeFluidAudioModels()
             }
+            selectedLanguage = AppPreferences.shared.transcriptionLanguage
             resetLanguageIfUnsupported()
             Task { @MainActor in
                 TranscriptionService.shared.reloadEngine()
@@ -40,7 +41,7 @@ class SettingsViewModel: ObservableObject {
         LanguageUtil.supportedLanguages(engine: selectedEngine, fluidAudioModelVersion: fluidAudioModelVersion)
     }
     
-    private func resetLanguageIfUnsupported() {
+    func resetLanguageIfUnsupported() {
         if !supportedLanguages.contains(selectedLanguage) {
             selectedLanguage = LanguageUtil.fallbackLanguage(engine: selectedEngine)
         } else {
@@ -79,7 +80,7 @@ class SettingsViewModel: ObservableObject {
     
     @Published var selectedLanguage: String {
         didSet {
-            AppPreferences.shared.whisperLanguage = selectedLanguage
+            AppPreferences.shared.transcriptionLanguage = selectedLanguage
             NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
         }
     }
@@ -211,7 +212,7 @@ class SettingsViewModel: ObservableObject {
         let prefs = AppPreferences.shared
         self.selectedEngine = prefs.selectedEngine
         self.fluidAudioModelVersion = prefs.fluidAudioModelVersion
-        self.selectedLanguage = prefs.whisperLanguage
+        self.selectedLanguage = prefs.transcriptionLanguage
         self.suppressBlankAudio = prefs.suppressBlankAudio
         self.showTimestamps = prefs.showTimestamps
         self.temperature = prefs.temperature
@@ -241,7 +242,7 @@ class SettingsViewModel: ObservableObject {
         if !supportedLanguages.contains(selectedLanguage) {
             let fallback = LanguageUtil.fallbackLanguage(engine: selectedEngine)
             selectedLanguage = fallback
-            AppPreferences.shared.whisperLanguage = fallback
+            AppPreferences.shared.transcriptionLanguage = fallback
             NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
         }
     }
@@ -663,7 +664,7 @@ struct Settings {
     
     init() {
         let prefs = AppPreferences.shared
-        self.selectedLanguage = prefs.whisperLanguage
+        self.selectedLanguage = prefs.transcriptionLanguage
         self.suppressBlankAudio = prefs.suppressBlankAudio
         self.showTimestamps = prefs.showTimestamps
         self.temperature = prefs.temperature
@@ -753,6 +754,10 @@ struct SettingsView: View {
                 viewModel.initializeFluidAudioModels()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .appPreferencesLanguageChanged)) { _ in
+            let language = AppPreferences.shared.transcriptionLanguage
+            if viewModel.selectedLanguage != language { viewModel.selectedLanguage = language }
+        }
         .onChange(of: viewModel.selectedEngine) { _, newEngine in
             if newEngine == "fluidaudio" {
                 viewModel.initializeFluidAudioModels()
@@ -777,6 +782,7 @@ struct SettingsView: View {
                 Picker("Engine", selection: $viewModel.selectedEngine) {
                     Text("Parakeet").tag("fluidaudio")
                     Text("Whisper").tag("whisper")
+                    Text("tinyASR").tag("tinyasr")
                 }
                 .pickerStyle(.segmented)
                 .padding(.bottom, 8)
@@ -825,6 +831,8 @@ struct SettingsView: View {
                         }
                         .padding(.top, 8)
                     }
+                } else if viewModel.selectedEngine == "tinyasr" {
+                    TinyCatalogView(language: $viewModel.selectedLanguage)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Parakeet Model")
@@ -892,7 +900,7 @@ struct SettingsView: View {
                         
                         Picker("Language", selection: $viewModel.selectedLanguage) {
                             ForEach(viewModel.supportedLanguages, id: \.self) { code in
-                                Text(LanguageUtil.languageNames[code] ?? code)
+                                Text(TinyCatalog.name(code))
                                     .tag(code)
                             }
                         }
@@ -903,7 +911,7 @@ struct SettingsView: View {
                         .cornerRadius(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         
-                        if Settings.asianLanguages.contains(viewModel.selectedLanguage) {
+                        if Settings.asianLanguages.contains(String(viewModel.selectedLanguage.prefix(2))) {
                             HStack {
                                 Text("Use Asian Autocorrect")
                                     .font(.subheadline)
@@ -937,15 +945,16 @@ struct SettingsView: View {
                                 .labelsHidden()
                         }
                         
-                        HStack {
-                            Text("Suppress Blank Audio")
-                                .font(.subheadline)
-                            Spacer()
-                            Toggle("", isOn: $viewModel.suppressBlankAudio)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
+                        if viewModel.selectedEngine != "tinyasr" {
+                            HStack {
+                                Text("Suppress Blank Audio")
+                                    .font(.subheadline)
+                                Spacer()
+                                Toggle("", isOn: $viewModel.suppressBlankAudio)
+                                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
+                                    .labelsHidden()
+                            }
                         }
-                        
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Add Space After Sentence")
@@ -1091,7 +1100,7 @@ struct SettingsView: View {
                     
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Use Beam Search")
+                            Text(viewModel.selectedEngine == "tinyasr" ? "Custom Beam Size (default 4)" : "Use Beam Search")
                                 .font(.subheadline)
                             Spacer()
                             Toggle("", isOn: $viewModel.useBeamSearch)
@@ -1117,47 +1126,48 @@ struct SettingsView: View {
                 .background(Color(.controlBackgroundColor).opacity(0.3))
                 .cornerRadius(12)
                 
-                // Model Parameters
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Model Parameters")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Temperature:")
-                                    .font(.subheadline)
-                                Spacer()
-                                Text(String(format: "%.2f", viewModel.temperature))
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                if viewModel.selectedEngine != "tinyasr" {
+                    // Model Parameters
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Model Parameters")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+
+                        VStack(alignment: .leading, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Temperature:")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Text(String(format: "%.2f", viewModel.temperature))
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                }
+
+                                Slider(value: $viewModel.temperature, in: 0.0...1.0, step: 0.1)
+                                    .help("Higher values make the output more random")
                             }
-                            
-                            Slider(value: $viewModel.temperature, in: 0.0...1.0, step: 0.1)
-                                .help("Higher values make the output more random")
-                        }
-                        
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("No Speech Threshold:")
-                                    .font(.subheadline)
-                                Spacer()
-                                Text(String(format: "%.2f", viewModel.noSpeechThreshold))
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("No Speech Threshold:")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Text(String(format: "%.2f", viewModel.noSpeechThreshold))
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                }
+
+                                Slider(value: $viewModel.noSpeechThreshold, in: 0.0...1.0, step: 0.1)
+                                    .help("Threshold for detecting speech vs. silence")
                             }
-                            
-                            Slider(value: $viewModel.noSpeechThreshold, in: 0.0...1.0, step: 0.1)
-                                .help("Threshold for detecting speech vs. silence")
                         }
                     }
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.controlBackgroundColor).opacity(0.3))
+                    .cornerRadius(12)
                 }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
                 // Debug Options
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Debug Options")
