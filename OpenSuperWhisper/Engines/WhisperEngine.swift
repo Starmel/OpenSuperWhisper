@@ -41,7 +41,7 @@ private final class AbortFlag: @unchecked Sendable {
     }
 }
 
-class WhisperEngine: TranscriptionEngine {
+class WhisperEngine: TranscriptionEngine, PCMConverting, SampleTranscribing {
     private enum AudioInput {
         case file(URL)
         case pcm([Float])
@@ -410,6 +410,11 @@ class WhisperEngine: TranscriptionEngine {
         return LanguageUtil.availableLanguages
     }
     
+}
+
+// Keep microphone and imported-file conversion identical across local engines.
+protocol PCMConverting: AnyObject {}
+extension PCMConverting {
     private nonisolated func resolveFileURL(_ fileURL: URL) throws -> (URL, Bool) {
         let data = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
         guard data.count >= 12 else { return (fileURL, false) }
@@ -471,7 +476,13 @@ class WhisperEngine: TranscriptionEngine {
             // Parallel processing: each worker converts its own frame range with an
             // independent converter (flushed at the end), results are concatenated in
             // worker order so no samples are lost or overwritten at boundaries.
-            let framesPerWorker = totalFrames / AVAudioFramePosition(workerCount)
+            // Start each resampler at an integral output sample. Rounding each
+            // worker independently otherwise accumulates drift at 44.1 kHz.
+            let rate = AVAudioFramePosition(sourceFormat.sampleRate)
+            var a = rate, b = AVAudioFramePosition(targetFormat.sampleRate)
+            while b != 0 { (a, b) = (b, a % b) }
+            let quantum = max(1, rate / max(1, a))
+            let framesPerWorker = totalFrames / AVAudioFramePosition(workerCount) / quantum * quantum
             var segmentResults = [[Float]?](repeating: nil, count: workerCount)
             let resultLock = NSLock()
             

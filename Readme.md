@@ -1,6 +1,6 @@
 # OpenSuperWhisper
 
-OpenSuperWhisper is a macOS application that provides real-time audio transcription using the Whisper model. It offers a seamless way to record and transcribe audio with customizable settings and keyboard shortcuts.
+OpenSuperWhisper is a macOS application that provides real-time audio transcription with local speech recognition. It offers a seamless way to record and transcribe audio with customizable settings and keyboard shortcuts.
 
 <p align="center">
 <img src="docs/image.png" width="400" /> <img src="docs/image_indicator.png" width="400" />
@@ -9,7 +9,7 @@ OpenSuperWhisper is a macOS application that provides real-time audio transcript
 ## Features
 
 - 🎙️ Real-time audio recording and transcription
-- 🧠 Two transcription engines: [Whisper](https://github.com/ggerganov/whisper.cpp) and [Parakeet](https://github.com/AntinomyCollective/FluidAudio) — download models directly from the app
+- 🧠 Choose [Whisper](https://github.com/ggerganov/whisper.cpp), [Parakeet](https://github.com/AntinomyCollective/FluidAudio), or [tinyASR](https://github.com/dkaraush/tinyasr) and download models directly from the app
 - ⌨️ Global keyboard shortcuts — key combination or single modifier key (e.g. Left ⌘, Right ⌥, Fn)
 - 🖱️ Mouse button trigger — bind the middle or an extra (thumb) mouse button to start/stop recording
 - ✊ Hold-to-record mode — hold the shortcut, modifier key or mouse button to record, release to stop
@@ -30,6 +30,14 @@ Or from [GitHub releases page](https://github.com/Starmel/OpenSuperWhisper/relea
 ## Requirements
 
 - macOS (Apple Silicon/ARM64)
+
+## Using tinyASR
+
+Choose **Settings → Model → tinyASR** or select tinyASR during first launch. Search for a language and download its pack. For example, English, Russian and Ukrainian share a 33.4 MB pack. The first download adds about 6.5 MB for Silero VAD, TinyLID and TinyPar. The app verifies each archive before installation.
+
+Choose a language in Settings or from the menu bar. **Auto-detect** selects one language per recording from all installed packs. Select a language explicitly to bypass detection or choose a writing system. The app remembers that choice for future automatic detection. Both recorded dictation and dropped files run locally. The helper keeps the last model loaded until you switch engines or quit.
+
+<img src="docs/tinyasr.png" width="420" alt="tinyASR language packs and automatic language selection">
 
 ## Support
 
@@ -52,6 +60,16 @@ To build locally, you'll need:
 In case of problems, consult `.github/workflows/build.yml` which is our CI workflow
 where the app gets built automatically on GitHub's CI.
 
+The build script fetches the pinned Rust source for tinyASR without the weights and builds the helper for Apple Silicon. To run its tests after building, use the commands below. The Xcode tests download a small test pack into `.build/tiny-test/models` on first use.
+
+```sh
+cargo test --locked --manifest-path TinyASR/Cargo.toml --target-dir build/tinyasr-target
+TEST_RUNNER_OSW_TEST_TINYASR=1 xcodebuild test -scheme OpenSuperWhisper \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
+  -clonedSourcePackagesDirPath SourcePackages -parallel-testing-enabled NO \
+  -only-testing:OpenSuperWhisperTests/TinyASRTests CODE_SIGNING_ALLOWED=NO
+```
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit pull requests or create issues for bugs and feature requests.
@@ -67,7 +85,7 @@ Contributions are welcome! Please feel free to submit pull requests or create is
 
 ## License
 
-OpenSuperWhisper is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+The OpenSuperWhisper app source is licensed under the [MIT License](LICENSE). The separate [tinyASR helper](TinyASR), its [upstream library and model packs](https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b#license) use GPL-3.0-or-later. The helper runs as a child process. The app bundles its complete buildable source and GPL text in `Contents/Resources/tinyasr-source.tar.gz`. Extract the archive and run `./Scripts/build-tinyasr.sh` with Rust installed to rebuild it offline. Model packs are downloaded separately from upstream. See the upstream notices for Silero VAD and training data attribution.
 
 ## Whisper Models
 

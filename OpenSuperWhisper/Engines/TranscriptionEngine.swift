@@ -11,3 +11,14 @@ protocol TranscriptionEngine: AnyObject {
     func getSupportedLanguages() -> [String]
 }
 
+
+protocol SampleTranscribing: TranscriptionEngine {
+    func transcribeSamples(_ samples: [Float], settings: Settings) async throws -> String
+}
+
+protocol ReportingProgress: AnyObject {
+    var onProgressUpdate: ((Float) -> Void)? { get set }
+}
+
+extension WhisperEngine: ReportingProgress {}
+extension FluidAudioEngine: ReportingProgress {}

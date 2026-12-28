@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ADB100012D82F00200000000 /* osw-tinyasr in Helpers */ = {isa = PBXBuildFile; fileRef = ADB100022D82F00200000000 /* osw-tinyasr */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		ADB100032D82F00200000000 /* tinyasr-source.tar.gz in Resources */ = {isa = PBXBuildFile; fileRef = ADB100042D82F00200000000 /* tinyasr-source.tar.gz */; };
 		36EBC0227428844AC8411325 /* (null) in Sources */ = {isa = PBXBuildFile; };
 		36EBC1B35882771B03CCEE49 /* (null) in Sources */ = {isa = PBXBuildFile; };
 		36EBC306D04008635328DAE1 /* (null) in Sources */ = {isa = PBXBuildFile; };
@@ -37,6 +39,17 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		ADB100052D82F00200000000 /* Helpers */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				ADB100012D82F00200000000 /* osw-tinyasr in Helpers */,
+			);
+			name = Helpers;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CEAC00052D82F00400000000 /* Copy Files */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -124,6 +137,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		ADB100022D82F00200000000 /* osw-tinyasr */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "osw-tinyasr"; path = "build/osw-tinyasr"; sourceTree = SOURCE_ROOT; };
+		ADB100042D82F00200000000 /* tinyasr-source.tar.gz */ = {isa = PBXFileReference; lastKnownFileType = archive.gzip; name = "tinyasr-source.tar.gz"; path = "build/tinyasr-source.tar.gz"; sourceTree = SOURCE_ROOT; };
 		840156402D79E87600FB5FFE /* libwhisper.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = libwhisper.xcodeproj; path = libwhisper/build/libwhisper.xcodeproj; sourceTree = "<group>"; };
 		840156592D79EA1A00FB5FFE /* Bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bridge.h; sourceTree = "<group>"; };
 		CE57B0282D52C7BB00929AF3 /* OpenSuperWhisper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenSuperWhisper.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -401,6 +416,8 @@
 			children = (
 				CEAC00012D82F00000000000 /* libautocorrect_swift.dylib */,
 				CEAC00072D82F40000000000 /* libomp.dylib */,
+				ADB100022D82F00200000000 /* osw-tinyasr */,
+				ADB100042D82F00200000000 /* tinyasr-source.tar.gz */,
 			);
 			name = "Recovered References";
 			sourceTree = "<group>";
@@ -416,6 +433,7 @@
 				CE57B0252D52C7BB00929AF3 /* Frameworks */,
 				CE57B0262D52C7BB00929AF3 /* Resources */,
 				CEAC00052D82F20000000000 /* CopyFiles */,
+				ADB100052D82F00200000000 /* Helpers */,
 			);
 			buildRules = (
 			);
@@ -585,6 +603,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ADB100032D82F00200000000 /* tinyasr-source.tar.gz in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
