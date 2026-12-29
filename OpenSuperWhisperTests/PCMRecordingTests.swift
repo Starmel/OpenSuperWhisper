@@ -159,6 +159,48 @@ final class PCMRecordingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    // Regression for CoreAudio !dev (560227702). Use a Bluetooth headset for
+    // macOS input and output, then run with TEST_RUNNER_OSW_TEST_BLUETOOTH_ROUTE=1.
+    @MainActor
+    func testBuiltInRecordingKeepsBluetoothSystemInput() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["OSW_TEST_BLUETOOTH_ROUTE"] == "1")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                          "Microphone permission is required")
+        let service = MicrophoneService.shared
+        let systemInput = try XCTUnwrap(service.getCurrentSystemDefaultInputDevice())
+        let headset = try XCTUnwrap(service.availableMicrophones.first {
+            service.getCoreAudioDeviceID(for: $0) == systemInput
+        })
+        try XCTSkipUnless(service.isBluetoothMicrophone(headset), "Select the headset as the macOS input")
+        let builtIn = try XCTUnwrap(service.availableMicrophones.first { $0.isBuiltIn && $0 != headset })
+        let previous = service.currentMicrophone
+        service.currentMicrophone = builtIn
+        defer { service.currentMicrophone = previous }
+
+        let started = expectation(forNotification: AVCaptureSession.didStartRunningNotification, object: nil) { note in
+            guard let session = note.object as? AVCaptureSession else { return false }
+            let inputs = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device.uniqueID }
+            return inputs == [builtIn.id]
+        }
+        let recorder = AudioRecorder.shared
+        let id = UUID()
+        recorder.startRecording(sessionID: id)
+        defer { recorder.cancelRecording() }
+        await fulfillment(of: [started], timeout: 10)
+        XCTAssertEqual(service.getCurrentSystemDefaultInputDevice(), systemInput)
+        try await Task.sleep(for: .seconds(1.5))
+        if let failure = recorder.startFailure, failure.sessionID == id {
+            XCTFail(failure.message)
+            return
+        }
+        XCTAssertEqual(service.getCurrentSystemDefaultInputDevice(), systemInput)
+        let result = await recorder.stopRecording()
+        let audio = try XCTUnwrap(result)
+        defer { try? FileManager.default.removeItem(at: audio.url) }
+        XCTAssertGreaterThanOrEqual(audio.duration, AudioRecorder.minimumRecordingDuration)
+        XCTAssertEqual(service.getCurrentSystemDefaultInputDevice(), systemInput)
+    }
+
     func testMicrophoneCaptureProducesPCMAndWAV() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OSW_TEST_MICROPHONE"] == "1")
         try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
