@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import SwiftUI
 import AppKit
-import CoreAudio
 
 class AudioRecorder: NSObject, ObservableObject {
     @Published private(set) var startFailure: RecordingStartFailure?
@@ -29,9 +28,6 @@ class AudioRecorder: NSObject, ObservableObject {
     private var currentRecordingURL: URL?
     private var notificationObserver: Any?
     private var microphoneChangeObserver: Any?
-    private var connectionCheckTimer: DispatchSourceTimer?
-    private var recordingDeviceID: AudioDeviceID?
-    private var previousDefaultInputDeviceID: AudioDeviceID?
 
     // MARK: - Singleton Instance
 
@@ -147,9 +143,10 @@ class AudioRecorder: NSObject, ObservableObject {
         // block the main thread right when the indicator appear animation
         // starts, so the whole start sequence runs on the work queue.
         let playSound = AppPreferences.shared.playSoundOnRecordStart
+        let selectedInput = MicrophoneService.shared.getActiveMicrophone()
         workQueue.async {
             guard self.recordingSession == nil else { return }
-            guard let activeMic = MicrophoneService.shared.getActiveMicrophone() else {
+            guard let activeMic = selectedInput else {
                 self.failStart(sessionID: sessionID, message: "No audio input is available.")
                 return
             }
@@ -162,13 +159,14 @@ class AudioRecorder: NSObject, ObservableObject {
                 self.playNotificationSound()
             }
             
-            let requiresConnection = MicrophoneService.shared.isActiveMicrophoneRequiresConnection()
+            let microphones = MicrophoneService.shared
+            let requiresConnection = microphones.isBluetoothMicrophone(activeMic) || microphones.isContinuityMicrophone(activeMic)
             self.updateRecordingState(isRecording: false, isConnecting: requiresConnection)
             self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID, onSamples: onSamples)
         }
     }
     
-    private func performStart(activeMic: MicrophoneService.AudioDevice?, monitorConnection: Bool, sessionID: UUID, onSamples: (([Float]) -> Void)?) {
+    private func performStart(activeMic: MicrophoneService.AudioDevice, monitorConnection: Bool, sessionID: UUID, onSamples: (([Float]) -> Void)?) {
         guard recordingSession == nil else { return }
         
         let fileURL = temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
@@ -176,31 +174,30 @@ class AudioRecorder: NSObject, ObservableObject {
         
         print("start record file to \(fileURL)")
         
-        var channelCount = 1
-        #if os(macOS)
-        if let activeMic = activeMic {
-            switchSystemDefaultInput(to: activeMic)
-            channelCount = MicrophoneService.shared.getInputChannelCount(for: activeMic)
-            print("Recording with \(channelCount) input channel(s) from \(activeMic.displayName)")
-        }
-        #endif
-        
         do {
-            let session = try PCMRecordingSession(url: fileURL, onSamples: onSamples) { [weak self] error in
-                self?.workQueue.async {
-                    guard let self, self.currentRecordingURL == fileURL else { return }
-                    _ = self.performStop(discard: false)
-                    self.failStart(sessionID: sessionID, message: error.localizedDescription)
+            let session = try PCMRecordingSession(
+                url: fileURL, deviceID: activeMic.id, onSamples: onSamples,
+                onFirstBuffer: { [weak self] in
+                    guard monitorConnection else { return }
+                    self?.workQueue.async { [weak self] in
+                        guard let self, self.currentRecordingURL == fileURL else { return }
+                        self.updateRecordingState(isRecording: true, isConnecting: false)
+                    }
+                },
+                onFailure: { [weak self] error in
+                    self?.workQueue.async { [weak self] in
+                        guard let self, self.currentRecordingURL == fileURL else { return }
+                        _ = self.performStop(discard: false)
+                        self.failStart(sessionID: sessionID, message: "\(activeMic.displayName): \(error.localizedDescription)")
+                    }
                 }
-            }
+            )
             recordingSession = session
             try session.start()
             Task { @MainActor in
                 TranscriptionService.shared.prepareForRecording()
             }
-            if monitorConnection {
-                startConnectionMonitoring()
-            } else {
+            if !monitorConnection {
                 updateRecordingState(isRecording: true, isConnecting: false)
             }
             print("Recording started successfully")
@@ -208,8 +205,8 @@ class AudioRecorder: NSObject, ObservableObject {
             print("Failed to start recording: \(error)")
             recordingSession = nil
             currentRecordingURL = nil
-            restoreSystemDefaultInputIfNeeded()
-            failStart(sessionID: sessionID, message: error.localizedDescription)
+            try? FileManager.default.removeItem(at: fileURL)
+            failStart(sessionID: sessionID, message: "\(activeMic.displayName): \(error.localizedDescription)")
         }
     }
 
@@ -234,7 +231,6 @@ class AudioRecorder: NSObject, ObservableObject {
                 // end of the last word released together with the hotkey survives.
                 self.recordingSession = nil
                 self.currentRecordingURL = nil
-                self.stopConnectionMonitoring()
                 self.updateRecordingState(isRecording: false, isConnecting: false)
                 
                 self.workQueue.asyncAfter(deadline: .now() + Self.stopTailDuration) {
@@ -242,16 +238,9 @@ class AudioRecorder: NSObject, ObservableObject {
                     do { recording = try recorder.finish() }
                     catch {
                         self.preserveCaptureFailure(error)
-                        self.restoreSystemDefaultInputIfNeeded()
                         continuation.resume(returning: nil)
                         return
                     }
-                    // A new recording may have started during the tail window;
-                    // it will restore the system input itself when it stops.
-                    if self.recordingSession == nil {
-                        self.restoreSystemDefaultInputIfNeeded()
-                    }
-                    
                     if let recording, recording.duration >= Self.minimumRecordingDuration {
                         continuation.resume(returning: recording)
                     } else {
@@ -284,8 +273,6 @@ class AudioRecorder: NSObject, ObservableObject {
             }
         }
         recordingSession = nil
-        stopConnectionMonitoring()
-        restoreSystemDefaultInputIfNeeded()
         updateRecordingState(isRecording: false, isConnecting: false)
         
         guard let url = currentRecordingURL else { return nil }
@@ -309,35 +296,6 @@ class AudioRecorder: NSObject, ObservableObject {
         }
     }
 
-    #if os(macOS)
-    private func switchSystemDefaultInput(to device: MicrophoneService.AudioDevice) {
-        guard let targetID = MicrophoneService.shared.getCoreAudioDeviceID(for: device) else { return }
-        recordingDeviceID = targetID
-        
-        let currentDefault = MicrophoneService.shared.getCurrentSystemDefaultInputDevice()
-        guard currentDefault != targetID else { return }
-        
-        if MicrophoneService.shared.setSystemDefaultInputDevice(targetID) {
-            previousDefaultInputDeviceID = currentDefault
-            print("Set system default input to: \(device.displayName)")
-        }
-    }
-    
-    private func restoreSystemDefaultInputIfNeeded() {
-        guard let previous = previousDefaultInputDeviceID else { return }
-        previousDefaultInputDeviceID = nil
-        
-        // Restore only if the default is still the device we set,
-        // so a manual change made by the user during recording is kept.
-        if MicrophoneService.shared.getCurrentSystemDefaultInputDevice() == recordingDeviceID {
-            _ = MicrophoneService.shared.setSystemDefaultInputDevice(previous)
-        }
-    }
-    #else
-    private func switchSystemDefaultInput(to device: MicrophoneService.AudioDevice) {}
-    private func restoreSystemDefaultInputIfNeeded() {}
-    #endif
-    
     func moveTemporaryRecording(from tempURL: URL, to finalURL: URL) throws {
 
         let directory = finalURL.deletingLastPathComponent()
@@ -377,38 +335,6 @@ class AudioRecorder: NSObject, ObservableObject {
             self.isRecording = isRecording
             self.isConnecting = isConnecting
         }
-    }
-    
-    private func startConnectionMonitoring() {
-        stopConnectionMonitoring()
-        
-        let timer = DispatchSource.makeTimerSource(queue: workQueue)
-        timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
-        let initialFileSize: Int64 = 4096
-        var growthCount = 0
-        
-        timer.setEventHandler { [weak self] in
-            guard let self = self, let _ = self.recordingSession, let url = self.currentRecordingURL else { return }
-            
-            let currentFileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            let totalGrowth = currentFileSize - initialFileSize
-            
-            if totalGrowth > 8000 {
-                growthCount += 1
-            }
-            
-            if growthCount >= 2 {
-                self.stopConnectionMonitoring()
-                self.updateRecordingState(isRecording: true, isConnecting: false)
-            }
-        }
-        connectionCheckTimer = timer
-        timer.resume()
-    }
-    
-    private func stopConnectionMonitoring() {
-        connectionCheckTimer?.cancel()
-        connectionCheckTimer = nil
     }
 }
 

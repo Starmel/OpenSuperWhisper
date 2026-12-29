@@ -46,6 +46,7 @@ final class PCMRecordingWriter {
 
     func append(_ buffer: AVAudioPCMBuffer) throws {
         guard file != nil else { throw TranscriptionError.audioConversionFailed }
+        guard buffer.format == converter.inputFormat else { throw MicrophoneCaptureError.formatChanged }
         var consumed = false
         try convert { _, status in
             if consumed {
@@ -134,57 +135,128 @@ final class PCMRecordingWriter {
     }
 }
 
-final class PCMRecordingSession {
-    private let engine = AVAudioEngine()
-    private let queue = DispatchQueue(label: "com.opensuperwhisper.pcm", qos: .userInitiated)
-    private let writer: PCMRecordingWriter
-    private var failure: Error?
-    private let onFailure: (Error) -> Void
+enum MicrophoneCaptureError: LocalizedError {
+    case unavailable, cannotStart, noSamples, formatChanged
 
-    init(url: URL, onSamples: (([Float]) -> Void)? = nil, onFailure: @escaping (Error) -> Void = { _ in }) throws {
-        self.onFailure = onFailure
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        writer = try PCMRecordingWriter(url: url, inputFormat: format, onSamples: onSamples)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {
-                self.queue.async { self.recordFailure(TranscriptionError.audioConversionFailed) }
-                return
-            }
-            copy.frameLength = buffer.frameLength
-            let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-            let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-            for index in source.indices {
-                memcpy(destination[index].mData!, source[index].mData!, Int(source[index].mDataByteSize))
-            }
-            self.queue.async {
-                guard self.failure == nil else { return }
-                do { try self.writer.append(copy) }
-                catch { self.recordFailure(error) }
-            }
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "The selected microphone is no longer available. Choose another input."
+        case .cannotStart: return "Could not start the selected microphone. Reconnect it or select another input."
+        case .noSamples: return "No audio arrived from the microphone. Check the input device and try again."
+        case .formatChanged: return "The microphone format changed during recording. Start a new recording."
         }
-        engine.prepare()
+    }
+}
+
+/// Capture the selected input directly. AVAudioEngine's default route may
+/// aggregate the built-in mic with a Bluetooth output that's changing profiles.
+final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private let session = AVCaptureSession()
+    private let output = AVCaptureAudioDataOutput()
+    private let queue = DispatchQueue(label: "com.opensuperwhisper.pcm", qos: .userInitiated)
+    private let url: URL
+    private let onSamples: (([Float]) -> Void)?
+    private let onFirstBuffer: () -> Void
+    private let onFailure: (Error) -> Void
+    private var errorObserver: NSObjectProtocol?
+
+    // Only accessed on queue. Negotiate the converter from the first real
+    // sample, since connecting a headset may change its format during startup.
+    private var writer: PCMRecordingWriter?
+    private var failure: Error?
+    private var stopped = false
+
+    init(url: URL, deviceID: String, onSamples: (([Float]) -> Void)? = nil,
+         onFirstBuffer: @escaping () -> Void = {}, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+        self.url = url
+        self.onSamples = onSamples
+        self.onFirstBuffer = onFirstBuffer
+        self.onFailure = onFailure
+        super.init()
+        guard let device = AVCaptureDevice(uniqueID: deviceID), device.isConnected,
+              device.hasMediaType(.audio) else { throw MicrophoneCaptureError.unavailable }
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else { throw MicrophoneCaptureError.cannotStart }
+        session.addInput(input)
+        guard session.canAddOutput(output) else { throw MicrophoneCaptureError.cannotStart }
+        session.addOutput(output)
+        output.setSampleBufferDelegate(self, queue: queue)
+        errorObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
+        ) { [weak self] notification in
+            let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error ?? MicrophoneCaptureError.cannotStart
+            self?.queue.async { [weak self] in self?.recordFailure(error) }
+        }
+    }
+
+    deinit {
+        if let errorObserver { NotificationCenter.default.removeObserver(errorObserver) }
+    }
+
+    static func pcmBuffer(from sample: CMSampleBuffer) throws -> AVAudioPCMBuffer {
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard frames > 0, frames <= Int(Int32.max), CMSampleBufferDataIsReady(sample),
+              let description = CMSampleBufferGetFormatDescription(sample),
+              CMFormatDescriptionGetMediaType(description) == kCMMediaType_Audio,
+              CMFormatDescriptionGetMediaSubType(description) == kAudioFormatLinearPCM,
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
+              asbd.pointee.mSampleRate > 0, asbd.pointee.mChannelsPerFrame > 0
+        else { throw TranscriptionError.audioConversionFailed }
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
+        else { throw TranscriptionError.audioConversionFailed }
+        pcm.frameLength = AVAudioFrameCount(frames)
+        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sample, at: 0, frameCount: Int32(frames), into: pcm.mutableAudioBufferList)
+        guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        return pcm
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard !stopped, failure == nil, CMSampleBufferGetNumSamples(sample) > 0 else { return }
+        do {
+            let buffer = try Self.pcmBuffer(from: sample)
+            if let writer {
+                try writer.append(buffer)
+            } else {
+                let first = try PCMRecordingWriter(url: url, inputFormat: buffer.format, onSamples: onSamples)
+                writer = first
+                try first.append(buffer)
+                onFirstBuffer()
+            }
+        } catch { recordFailure(error) }
     }
 
     private func recordFailure(_ error: Error) {
-        guard failure == nil else { return }
+        guard !stopped, failure == nil else { return }
         failure = error
         onFailure(error)
     }
 
-    func start() throws { try engine.start() }
-
-    func cancel() {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        queue.sync {}
+    func start() throws {
+        session.startRunning()
+        guard session.isRunning else {
+            cancel()
+            throw queue.sync { failure ?? MicrophoneCaptureError.cannotStart }
+        }
+        queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.writer == nil else { return }
+            self.recordFailure(MicrophoneCaptureError.noSamples)
+        }
     }
 
+    private func stop() {
+        session.stopRunning()
+        output.setSampleBufferDelegate(nil, queue: nil)
+        queue.sync { stopped = true }
+    }
+
+    func cancel() { stop() }
+
     func finish() throws -> RecordedAudio {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        stop()
         return try queue.sync {
+            guard let writer else { throw failure ?? MicrophoneCaptureError.noSamples }
             do {
                 if let failure { throw failure }
                 return try writer.finish()
