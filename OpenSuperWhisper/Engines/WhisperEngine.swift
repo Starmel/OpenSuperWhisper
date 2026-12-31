@@ -344,7 +344,14 @@ class WhisperEngine: TranscriptionEngine, PCMConverting, SampleTranscribing {
         params.noContext = false
         let rollingContextCapacity = max(1, modelTextContext / 2)
         params.nMaxTextCtx = Int32(clamping: rollingContextCapacity)
-        params.noTimestamps = !settings.showTimestamps
+        // Keep timestamp decoding enabled even when settings.showTimestamps is
+        // false: whisper.cpp uses decoded timestamp tokens to advance seek_delta
+        // and otherwise jumps full 30-second windows after an early EOT,
+        // dropping speech from the middle of long dictations. Output formatting
+        // and VAD trimming remain controlled by settings.showTimestamps, and
+        // whisper.cpp omits timestamp tokens from segment text when printSpecial
+        // is false.
+        params.noTimestamps = false
         params.suppressBlank = settings.suppressBlankAudio
         let isAutoDetect = settings.selectedLanguage == "auto"
         params.language = isAutoDetect ? nil : settings.selectedLanguage

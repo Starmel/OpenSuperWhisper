@@ -86,6 +86,58 @@ final class WhisperLongFormSegmentAssemblyTests: XCTestCase {
             "A long static prompt must not evict all rolling speech context"
         )
     }
+
+    func testMakeFullParamsKeepsTimestampDecodingEnabledWhenShowTimestampsIsOff() {
+        var settings = Settings()
+        settings.showTimestamps = false
+
+        var params = WhisperEngine.makeFullParams(
+            settings: settings,
+            nThreads: 4,
+            modelTextContext: 448,
+            initialPromptTokenCount: 0
+        )
+
+        XCTAssertFalse(
+            params.noTimestamps,
+            "whisper.cpp must keep timestamp decoding enabled when showTimestamps is false so seek_delta advances by decoded speech instead of jumping full 30-second windows"
+        )
+        XCTAssertFalse(
+            params.printSpecial,
+            "Special tokens (including raw timestamp tokens) must stay excluded from segment text"
+        )
+        let cParams = params.toC()
+        defer {
+            if let lang = cParams.language { free(UnsafeMutablePointer(mutating: lang)) }
+            if let prompt = cParams.initial_prompt { free(UnsafeMutablePointer(mutating: prompt)) }
+            if let regex = cParams.suppress_regex { free(UnsafeMutablePointer(mutating: regex)) }
+        }
+        XCTAssertFalse(cParams.no_timestamps)
+        XCTAssertFalse(cParams.print_special)
+    }
+
+    func testMakeFullParamsKeepsTimestampDecodingEnabledWhenShowTimestampsIsOn() {
+        var settings = Settings()
+        settings.showTimestamps = true
+
+        var params = WhisperEngine.makeFullParams(
+            settings: settings,
+            nThreads: 4,
+            modelTextContext: 448,
+            initialPromptTokenCount: 0
+        )
+
+        XCTAssertFalse(params.noTimestamps)
+        XCTAssertFalse(params.printSpecial)
+        let cParams = params.toC()
+        defer {
+            if let lang = cParams.language { free(UnsafeMutablePointer(mutating: lang)) }
+            if let prompt = cParams.initial_prompt { free(UnsafeMutablePointer(mutating: prompt)) }
+            if let regex = cParams.suppress_regex { free(UnsafeMutablePointer(mutating: regex)) }
+        }
+        XCTAssertFalse(cParams.no_timestamps)
+        XCTAssertFalse(cParams.print_special)
+    }
 }
 
 final class WhisperLongFormMediaFixtureTests: XCTestCase {
