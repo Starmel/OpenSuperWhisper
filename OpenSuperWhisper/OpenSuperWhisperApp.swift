@@ -14,12 +14,19 @@ import UniformTypeIdentifiers
 @main
 struct OpenSuperWhisperApp: App {
     static let isRunningTests = NSClassFromString("XCTestCase") != nil
+    static let mainWindowID = "main"
 
     @StateObject private var appState = AppState()
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup {
+        let openWindow = self.openWindow
+        appDelegate.openMainWindowHandler = {
+            openWindow(id: Self.mainWindowID)
+        }
+
+        return WindowGroup(id: Self.mainWindowID) {
             Group {
                 if Self.isRunningTests {
                     EmptyView()
@@ -40,15 +47,12 @@ struct OpenSuperWhisperApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
                 Button("Settings...") {
-                    if let delegate = NSApplication.shared.delegate as? AppDelegate {
-                        delegate.showMainWindow()
-                    }
+                    appDelegate.showMainWindow()
                     NotificationCenter.default.post(name: .openSettings, object: nil)
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
         }
-        .handlesExternalEvents(matching: Set(arrayLiteral: "openMainWindow"))
     }
 
     init() {
@@ -86,14 +90,26 @@ class AppState: ObservableObject {
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableObject {
+    private(set) static weak var shared: AppDelegate?
     private var statusItem: NSStatusItem?
-    private var mainWindow: NSWindow?
+    private(set) weak var mainWindow: NSWindow?
     private var languageSubmenu: NSMenu?
     private var copyTranscriptionItem: NSMenuItem?
     private var microphoneService = MicrophoneService.shared
     private var microphoneObserver: AnyCancellable?
     private var recordingRetentionTimer: Timer?
     private var hideMainWindowAtLaunch = false
+    var openMainWindowHandler: (() -> Void)?
+    var allWindowsProvider: () -> [NSWindow] = { NSApplication.shared.windows }
+    var activationPolicySetter: (NSApplication.ActivationPolicy) -> Void = { NSApplication.shared.setActivationPolicy($0) }
+    var appActivator: () -> Void = { NSApplication.shared.activate(ignoringOtherApps: true) }
+
+    override init() {
+        super.init()
+        if Self.shared == nil {
+            Self.shared = self
+        }
+    }
     
     private var terminationTask: Task<Void, Never>?
 
@@ -115,7 +131,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         // The WindowGroup window usually does not exist yet at this point:
         // SwiftUI creates it after applicationDidFinishLaunching, so it is
         // adopted lazily from windowDidBecomeKey instead.
-        if let window = Self.resolveMainWindow() {
+        if let window = resolveMainWindow() {
             adoptMainWindow(window)
         }
         NotificationCenter.default.addObserver(
@@ -432,8 +448,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         !(window is NSPanel) && !window.isSheet && window.styleMask.contains(.titled)
     }
 
-    private static func resolveMainWindow() -> NSWindow? {
-        NSApplication.shared.windows.first(where: isMainAppWindow)
+    private func resolveMainWindow() -> NSWindow? {
+        allWindowsProvider().first(where: Self.isMainAppWindow)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            showMainWindow()
+            return false
+        }
+        return true
     }
 
     /// SwiftUI creates the WindowGroup window after applicationDidFinishLaunching
@@ -447,7 +471,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         adoptMainWindow(window)
     }
 
-    private func adoptMainWindow(_ window: NSWindow) {
+    func adoptMainWindow(_ window: NSWindow) {
         mainWindow = window
         window.delegate = self
         window.minSize = NSSize(width: 450, height: 400)
@@ -456,28 +480,33 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         if hideMainWindowAtLaunch {
             hideMainWindowAtLaunch = false
             window.orderOut(nil)
-            NSApplication.shared.setActivationPolicy(.accessory)
+            activationPolicySetter(.accessory)
         }
     }
 
-    @objc private func anyWindowWillClose(_ notification: Notification) {
+    @objc func anyWindowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, Self.isMainAppWindow(closing) else { return }
+        if mainWindow === closing {
+            mainWindow = nil
+        }
         // Deferred so the check runs after the window has actually closed.
-        DispatchQueue.main.async {
-            let anyMainWindowVisible = NSApplication.shared.windows.contains {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let anyMainWindowVisible = self.allWindowsProvider().contains {
                 $0 !== closing && Self.isMainAppWindow($0) && $0.isVisible
             }
             if !anyMainWindowVisible {
-                NSApplication.shared.setActivationPolicy(.accessory)
+                self.activationPolicySetter(.accessory)
             }
         }
     }
 
     func showMainWindow() {
-        NSApplication.shared.setActivationPolicy(.regular)
+        hideMainWindowAtLaunch = false
+        activationPolicySetter(.regular)
 
         if mainWindow == nil {
-            mainWindow = Self.resolveMainWindow()
+            mainWindow = resolveMainWindow()
         }
 
         if let window = mainWindow {
@@ -485,10 +514,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
                 window.makeKeyAndOrderFront(nil)
             }
             window.orderFrontRegardless()
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        } else {
-            let url = URL(string: "openSuperWhisper://openMainWindow")!
-            NSWorkspace.shared.open(url)
+            appActivator()
+        } else if let openMainWindowHandler {
+            openMainWindowHandler()
+            appActivator()
         }
     }
 }
