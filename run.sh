@@ -31,6 +31,9 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 
+echo "Building tinyASR..."
+./Scripts/build-tinyasr.sh || exit 1
+
 echo "Building autocorrect-swift..."
 mkdir -p build
 CARGO_PROFILE_RELEASE_LTO=true \
@@ -68,6 +71,16 @@ fi
 
 APP_PATH="$APP_DIRECTORY/OpenSuperWhisper.app"
 echo "Built: $APP_PATH"
+if [[ "${CI:-}" == "true" ]] && $JUST_BUILD; then
+    echo "Testing tinyASR helper and offline recognition..."
+    cargo test --locked --manifest-path TinyASR/Cargo.toml --target-dir build/tinyasr-target
+    TEST_RUNNER_OSW_TEST_TINYASR=1 xcodebuild test -quiet \
+        -project OpenSuperWhisper.xcodeproj -scheme OpenSuperWhisper \
+        -destination 'platform=macOS,arch=arm64' -configuration Debug \
+        -derivedDataPath build -clonedSourcePackagesDirPath SourcePackages \
+        -parallel-testing-enabled NO -only-testing:OpenSuperWhisperTests/TinyASRTests \
+        CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+fi
 if $JUST_BUILD; then
     exit 0
 fi

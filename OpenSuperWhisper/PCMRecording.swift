@@ -20,10 +20,18 @@ final class PCMRecordingWriter {
     private let output: AVAudioPCMBuffer
     private var channels: [[Float]]
 
+    /// Live consumers queue a limited number of blocks, and capture buffers can
+    /// be as short as 10 ms, so samples are handed over in blocks of 100 ms.
+    private static let liveBlockSize = 1600
+    private let onSamples: (([Float]) -> Void)?
+    private var pendingLiveSamples: [Float] = []
+
     /// `channel` (0-based) records that single input channel as mono, for
     /// multichannel interfaces where the microphone sits on one input. Without
     /// it (or when the device no longer has that channel) all channels are kept.
-    init(url: URL, inputFormat: AVAudioFormat, channel: Int? = nil) throws {
+    init(url: URL, inputFormat: AVAudioFormat, channel: Int? = nil,
+         onSamples: (([Float]) -> Void)? = nil) throws {
+        self.onSamples = onSamples
         self.url = url
         let selected = MicrophoneService.validChannel(channel, channelCount: Int(inputFormat.channelCount))
         let outputChannels: AVAudioChannelCount = selected == nil ? inputFormat.channelCount : 1
@@ -67,11 +75,13 @@ final class PCMRecordingWriter {
             status.pointee = .endOfStream
             return nil
         }
+        flushLiveSamples()
         file = nil
         return RecordedAudio(url: url, samples: mixedSamples())
     }
 
     func closeAfterFailure() -> RecordedAudio {
+        flushLiveSamples()
         file = nil
         return RecordedAudio(url: url, samples: mixedSamples())
     }
@@ -88,13 +98,28 @@ final class PCMRecordingWriter {
             guard output.frameLength > 0 else { continue }
             try file.write(from: output)
             let data = output.int16ChannelData![0]
+            let start = channels[0].count
             let count = channels.count
             for channel in 0..<count {
                 for frame in 0..<Int(output.frameLength) {
                     channels[channel].append(Float(data[frame * count + channel]) / 32768)
                 }
             }
+            if onSamples != nil {
+                let range = start..<channels[0].count
+                let mono = count == 1 ? Array(channels[0][range]) : range.map { frame in
+                    channels.reduce(Float.zero) { $0 + $1[frame] } / Float(count)
+                }
+                pendingLiveSamples += mono
+                if pendingLiveSamples.count >= Self.liveBlockSize { flushLiveSamples() }
+            }
         }
+    }
+
+    private func flushLiveSamples() {
+        guard !pendingLiveSamples.isEmpty else { return }
+        onSamples?(pendingLiveSamples)
+        pendingLiveSamples.removeAll(keepingCapacity: true)
     }
 
     private func mixedSamples() -> [Float] {
@@ -138,10 +163,13 @@ final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferD
     private var runtimeErrorObserver: NSObjectProtocol?
     private let onFailure: (Error) -> Void
     private let channel: Int?
+    private let onSamples: (([Float]) -> Void)?
 
-    init(url: URL, deviceID: String, channel: Int? = nil, onFailure: @escaping (Error) -> Void = { _ in }) throws {
+    init(url: URL, deviceID: String, channel: Int? = nil,
+         onSamples: (([Float]) -> Void)? = nil, onFailure: @escaping (Error) -> Void = { _ in }) throws {
         self.url = url
         self.channel = channel
+        self.onSamples = onSamples
         self.onFailure = onFailure
         super.init()
         guard let device = AVCaptureDevice(uniqueID: deviceID) else {
@@ -192,7 +220,10 @@ final class PCMRecordingSession: NSObject, AVCaptureAudioDataOutputSampleBufferD
         guard failure == nil else { return }
         do {
             let buffer = try Self.pcmBuffer(from: sampleBuffer)
-            if writer == nil { writer = try PCMRecordingWriter(url: url, inputFormat: buffer.format, channel: channel) }
+            if writer == nil {
+                writer = try PCMRecordingWriter(url: url, inputFormat: buffer.format, channel: channel,
+                                                onSamples: onSamples)
+            }
             try writer?.append(buffer)
         } catch {
             recordFailure(error)

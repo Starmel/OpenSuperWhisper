@@ -23,6 +23,8 @@ class ContentViewModel: ObservableObject {
     @Published var isLoadingMore = false
     @Published var canLoadMore = true
     @Published var recordingDuration: TimeInterval = 0
+    @Published private(set) var liveText = ""
+    private var live: TinyLiveSession?
     @Published var microphoneService = MicrophoneService.shared
     @Published var shouldClearSearch = false
     
@@ -222,6 +224,9 @@ class ContentViewModel: ObservableObject {
     }
     
     func resetAfterRecordingFailure() {
+        live?.cancel()
+        live = nil
+        liveText = ""
         RecordingSessionController.shared.finish(recordingSessionID)
         recordingSessionID = nil
         state = .idle
@@ -248,7 +253,16 @@ class ContentViewModel: ObservableObject {
             startDurationTimerIfNeeded()
         }
         
-        recorder.startRecording(sessionID: id)
+        if TinyDictationMode.current != .standard {
+            // The main window has no external insertion target.
+            var committed = ""
+            live = TinyLiveSession(mode: .preview) { [weak self] delta, partial in
+                guard let self, self.recordingSessionID == id else { return }
+                committed = String((committed + delta).suffix(180))
+                self.liveText = committed + " " + partial
+            }
+        }
+        recorder.startRecording(sessionID: id, onSamples: live?.push)
     }
 
     func startDecoding() {
@@ -268,6 +282,9 @@ class ContentViewModel: ObservableObject {
             guard let self = self else { return }
             let sessionID = self.recordingSessionID
             defer {
+                self.live?.cancel()
+                self.live = nil
+                self.liveText = ""
                 RecordingSessionController.shared.finish(sessionID)
                 self.recordingSessionID = nil
             }
@@ -276,7 +293,12 @@ class ContentViewModel: ObservableObject {
                 do {
                     print("start decoding...")
                     let duration = audio.duration
-                    let text = try await transcriptionService.transcribeAudio(url: tempURL, settings: Settings(), pcmSamples: audio.samples)
+                    let text: String
+                    if let live, let result = try? await live.finish() {
+                        text = result
+                    } else {
+                        text = try await transcriptionService.transcribeAudio(url: tempURL, settings: Settings(), pcmSamples: audio.samples)
+                    }
 
                     if text.isEmpty {
                         try? FileManager.default.removeItem(at: tempURL)
@@ -575,6 +597,13 @@ struct ContentView: View {
                     }
 
                     VStack(spacing: 16) {
+                        if !viewModel.liveText.isEmpty {
+                            Text(viewModel.liveText)
+                                .lineLimit(3).truncationMode(.head)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
                         Button(action: {
                             if viewModel.isRecording {
                                 viewModel.startDecoding()

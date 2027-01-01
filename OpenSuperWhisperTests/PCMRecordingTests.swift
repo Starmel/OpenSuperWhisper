@@ -58,7 +58,8 @@ final class PCMRecordingTests: XCTestCase {
         func record(chunkSize: Int) throws -> [Float] {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("pcm-chunks-\(UUID()).wav")
             defer { try? FileManager.default.removeItem(at: url) }
-            let writer = try PCMRecordingWriter(url: url, inputFormat: format)
+            var streamed: [Float] = []
+            let writer = try PCMRecordingWriter(url: url, inputFormat: format) { streamed += $0 }
             for offset in stride(from: 0, to: frameCount, by: chunkSize) {
                 let count = min(chunkSize, frameCount - offset)
                 let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)))
@@ -68,7 +69,10 @@ final class PCMRecordingTests: XCTestCase {
                 }
                 try writer.append(buffer)
             }
-            return try writer.finish().samples
+            XCTAssertFalse(streamed.isEmpty, "Audio must be delivered before stop")
+            let recorded = try writer.finish().samples
+            XCTAssertTrue(streamed == recorded, "Live PCM must include the resampler tail exactly once")
+            return recorded
         }
         let whole = try record(chunkSize: frameCount)
         for chunkSize in [17, 1024, 4096] {

@@ -155,6 +155,10 @@ class TranscriptionService: ObservableObject {
 
         static var current: Self {
             let prefs = AppPreferences.shared
+            if prefs.selectedEngine == "tinyasr" {
+                return Self(engine: "tinyasr", modelPath: nil,
+                            modelVersion: TinyCatalog.installed().map(\.id).joined(separator: ","))
+            }
             return Self(engine: prefs.selectedEngine,
                         modelPath: prefs.selectedWhisperModelPath ?? prefs.selectedModelPath,
                         modelVersion: prefs.fluidAudioModelVersion)
@@ -183,7 +187,9 @@ class TranscriptionService: ObservableObject {
 
     private static func makeEngine(_ selection: EngineSelection) async throws -> TranscriptionEngine {
         let engine: TranscriptionEngine
-        if selection.engine == "fluidaudio" {
+        if selection.engine == "tinyasr" {
+            engine = TinyASREngine()
+        } else if selection.engine == "fluidaudio" {
             engine = FluidAudioEngine(modelVersion: selection.modelVersion)
         } else {
             guard let path = selection.modelPath else { throw TranscriptionError.contextInitializationFailed }
@@ -341,17 +347,8 @@ class TranscriptionService: ObservableObject {
         recordingPreparation = nil
 
         // Setup progress callback for engines
-        if let whisperEngine = engine as? WhisperEngine {
-            whisperEngine.onProgressUpdate = { [weak self] newProgress in
-                Task { @MainActor in
-                    guard let self,
-                          self.transcriptionTask?.id == operationID,
-                          self.cancellationRequestedFor != operationID else { return }
-                    self.progress = newProgress
-                }
-            }
-        } else if let fluidEngine = engine as? FluidAudioEngine {
-            fluidEngine.onProgressUpdate = { [weak self] newProgress in
+        if let reportingEngine = engine as? ReportingProgress {
+            reportingEngine.onProgressUpdate = { [weak self] newProgress in
                 Task { @MainActor in
                     guard let self,
                           self.transcriptionTask?.id == operationID,
@@ -378,8 +375,8 @@ class TranscriptionService: ObservableObject {
             
             let result: String
             do {
-                if let pcmSamples, let whisper = engine as? WhisperEngine {
-                    result = try await whisper.transcribeSamples(pcmSamples, settings: settings)
+                if let pcmSamples, let sampleEngine = engine as? SampleTranscribing {
+                    result = try await sampleEngine.transcribeSamples(pcmSamples, settings: settings)
                 } else {
                     result = try await engine.transcribeAudio(url: url, settings: settings)
                 }

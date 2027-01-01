@@ -63,7 +63,7 @@ class IndicatorWindowManager: IndicatorViewDelegate {
         
         // The card is centered inside a larger panel (margins for the appear
         // offset and shadow), so position the visible card, not the window.
-        let cardBottomInset = (windowFrame.height - IndicatorWindow.cardSize.height) / 2
+        let cardBottomInset = (windowFrame.height - IndicatorWindow.contentSize(presentedViewModel.mode).height) / 2
         
         var x: CGFloat
         var y: CGFloat
@@ -206,7 +206,7 @@ class IndicatorWindowManager: IndicatorViewDelegate {
         if window == nil {
             // Using NSPanel for full-screen compatibility
             let panel = NSPanel(
-                contentRect: NSRect(origin: .zero, size: IndicatorWindow.windowSize),
+                contentRect: NSRect(origin: .zero, size: IndicatorWindow.panelSize(presentedViewModel.mode)),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -240,7 +240,7 @@ class IndicatorWindowManager: IndicatorViewDelegate {
             hostingView.wantsLayer = true
             window.contentView = hostingView
         }
-        window.setContentSize(IndicatorWindow.windowSize)
+        window.setContentSize(IndicatorWindow.panelSize(presentedViewModel.mode))
         window.contentView?.layoutSubtreeIfNeeded()
     }
     

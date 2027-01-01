@@ -395,8 +395,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         guard let languageCode = sender.representedObject as? String else { return }
         
         // Update preferences
-        AppPreferences.shared.whisperLanguage = languageCode
+        AppPreferences.shared.transcriptionLanguage = languageCode
         
+        NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
+
         // Update menu item states
         if let submenu = sender.menu {
             for item in submenu.items {
@@ -422,10 +424,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
             engine: AppPreferences.shared.selectedEngine,
             fluidAudioModelVersion: AppPreferences.shared.fluidAudioModelVersion
         )
-        let currentLanguage = AppPreferences.shared.whisperLanguage
+        let currentLanguage = AppPreferences.shared.transcriptionLanguage
         
         for languageCode in supportedLanguages {
-            let languageName = LanguageUtil.languageNames[languageCode] ?? languageCode
+            let languageName = TinyCatalog.name(languageCode)
             let languageItem = NSMenuItem(title: languageName, action: #selector(selectLanguage(_:)), keyEquivalent: "")
             languageItem.target = self
             languageItem.representedObject = languageCode

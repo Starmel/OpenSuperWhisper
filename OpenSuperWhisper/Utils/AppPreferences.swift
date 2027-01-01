@@ -65,6 +65,26 @@ final class AppPreferences {
     @UserDefault(key: "whisperLanguage", defaultValue: "en")
     var whisperLanguage: String
     
+    @UserDefault(key: "tinyLanguage", defaultValue: "auto")
+    var tinyLanguage: String
+
+    @UserDefault(key: "tinyVariants", defaultValue: [String]())
+    var tinyVariants: [String]
+
+    var transcriptionLanguage: String {
+        get { selectedEngine == "tinyasr" ? tinyLanguage : whisperLanguage }
+        set {
+            guard selectedEngine == "tinyasr" else { whisperLanguage = newValue; return }
+            tinyLanguage = newValue
+            if newValue != "auto" {
+                let base = newValue.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+                tinyVariants = [newValue] + tinyVariants.filter { code in
+                    code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first != base
+                }
+            }
+        }
+    }
+
     // Transcription settings
     @UserDefault(key: "suppressBlankAudio", defaultValue: true)
     var suppressBlankAudio: Bool

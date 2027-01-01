@@ -1,0 +1,14 @@
+[package]
+name = "osw-tinyasr"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+publish = false
+
+[dependencies]
+tinyasr = { path = "../build/tinyasr-src" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

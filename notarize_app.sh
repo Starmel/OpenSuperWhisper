@@ -16,6 +16,9 @@ cmake -G Xcode -B libwhisper/build -S libwhisper
 rm -rf build
 mkdir -p build
 
+echo "Building tinyASR..."
+./Scripts/build-tinyasr.sh || exit 1
+
 echo "Building autocorrect-swift..."
 CARGO_PROFILE_RELEASE_LTO=true \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \

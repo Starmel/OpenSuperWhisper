@@ -149,7 +149,8 @@ class AudioRecorder: NSObject, ObservableObject {
         }
     }
 
-    func startRecording(sessionID: UUID = UUID(), playSound allowSound: Bool = true) {
+    func startRecording(sessionID: UUID = UUID(), playSound allowSound: Bool = true,
+                        onSamples: (([Float]) -> Void)? = nil) {
         // Everything below costs CoreAudio HAL round-trips (device queries,
         // AudioQueue start for the notification sound) — 20-35 ms that used to
         // block the main thread right when the indicator appear animation
@@ -176,11 +177,12 @@ class AudioRecorder: NSObject, ObservableObject {
             let requiresConnection = MicrophoneService.shared.isBluetoothMicrophone(activeMic)
                 || MicrophoneService.shared.isContinuityMicrophone(activeMic)
             self.updateRecordingState(isRecording: false, isConnecting: requiresConnection)
-            self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID)
+            self.performStart(activeMic: activeMic, monitorConnection: requiresConnection, sessionID: sessionID, onSamples: onSamples)
         }
     }
     
-    private func performStart(activeMic: MicrophoneService.AudioDevice, monitorConnection: Bool, sessionID: UUID) {
+    private func performStart(activeMic: MicrophoneService.AudioDevice, monitorConnection: Bool, sessionID: UUID,
+                              onSamples: (([Float]) -> Void)?) {
         guard recordingSession == nil else { return }
         
         let fileURL = temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
@@ -190,7 +192,8 @@ class AudioRecorder: NSObject, ObservableObject {
         
         do {
             let channel = AppPreferences.shared.inputChannel(forDevice: activeMic.id)
-            let session = try PCMRecordingSession(url: fileURL, deviceID: activeMic.id, channel: channel) { [weak self] error in
+            let session = try PCMRecordingSession(url: fileURL, deviceID: activeMic.id, channel: channel,
+                                                  onSamples: onSamples) { [weak self] error in
                 self?.workQueue.async {
                     guard let self, self.currentRecordingURL == fileURL else { return }
                     _ = self.performStop(discard: false)
