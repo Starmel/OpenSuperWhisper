@@ -50,14 +50,28 @@ class MouseButtonMonitor {
     static let shared = MouseButtonMonitor()
 
     private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private(set) var runLoopSource: CFRunLoopSource?
     private var selectedMouseButton: MouseButton = .none
     private var isButtonPressed = false
+    private let tapFactory: (CGEventMask, CGEventTapCallBack, UnsafeMutableRawPointer?) -> CFMachPort?
 
     var onButtonDown: (() -> Void)?
     var onButtonUp: (() -> Void)?
 
-    private init() {}
+    init(
+        tapFactory: @escaping (CGEventMask, CGEventTapCallBack, UnsafeMutableRawPointer?) -> CFMachPort? = { eventMask, callback, userInfo in
+            CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: eventMask,
+                callback: callback,
+                userInfo: userInfo
+            )
+        }
+    ) {
+        self.tapFactory = tapFactory
+    }
 
     func start(mouseButton: MouseButton) {
         guard mouseButton != .none else {
@@ -78,12 +92,9 @@ class MouseButtonMonitor {
         // A default (not listen-only) tap so the bound button can be consumed and
         // used purely as a recording trigger, without also firing its normal action
         // (e.g. browser back/forward) in the focused app.
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: eventMask,
-            callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
+        guard let tap = tapFactory(
+            eventMask,
+            { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
                 guard let refcon = refcon else {
                     return Unmanaged.passUnretained(event)
                 }
@@ -101,28 +112,31 @@ class MouseButtonMonitor {
                 }
                 return Unmanaged.passUnretained(event)
             },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            Unmanaged.passUnretained(self).toOpaque()
         ) else {
             print("MouseButtonMonitor: Failed to create event tap. Check accessibility permissions.")
             return
         }
 
-        eventTap = tap
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-
-        if let source = runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            print("MouseButtonMonitor: Started monitoring for \(mouseButton.displayName)")
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return
         }
+
+        eventTap = tap
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        print("MouseButtonMonitor: Started monitoring for \(mouseButton.displayName)")
     }
 
     func stop() {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
-                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             }
+            CFMachPortInvalidate(tap)
         }
         eventTap = nil
         runLoopSource = nil

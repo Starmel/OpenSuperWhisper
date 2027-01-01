@@ -114,14 +114,30 @@ class ModifierKeyMonitor {
     static let shared = ModifierKeyMonitor()
     
     private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private(set) var runLoopSource: CFRunLoopSource?
     private var selectedModifierKey: ModifierKey = .none
     private var isModifierPressed = false
+    private let tapFactory: (CGEventMask, CGEventTapCallBack, UnsafeMutableRawPointer?) -> CFMachPort?
     
     var onKeyDown: (() -> Void)?
     var onKeyUp: (() -> Void)?
     
-    init(modifierKey: ModifierKey = .none) { selectedModifierKey = modifierKey }
+    init(
+        modifierKey: ModifierKey = .none,
+        tapFactory: @escaping (CGEventMask, CGEventTapCallBack, UnsafeMutableRawPointer?) -> CFMachPort? = { eventMask, callback, userInfo in
+            CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: eventMask,
+                callback: callback,
+                userInfo: userInfo
+            )
+        }
+    ) {
+        selectedModifierKey = modifierKey
+        self.tapFactory = tapFactory
+    }
     
     func start(modifierKey: ModifierKey) {
         guard modifierKey != .none else {
@@ -136,12 +152,9 @@ class ModifierKeyMonitor {
         
         let eventMask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
         
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: eventMask,
-            callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
+        guard let tap = tapFactory(
+            eventMask,
+            { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
                 guard let refcon = refcon else {
                     return Unmanaged.passUnretained(event)
                 }
@@ -156,28 +169,31 @@ class ModifierKeyMonitor {
                 monitor.handleFlagsChanged(event: event)
                 return Unmanaged.passUnretained(event)
             },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            Unmanaged.passUnretained(self).toOpaque()
         ) else {
             print("ModifierKeyMonitor: Failed to create event tap. Check accessibility permissions.")
             return
         }
         
-        eventTap = tap
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        
-        if let source = runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            print("ModifierKeyMonitor: Started monitoring for \(modifierKey.displayName)")
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return
         }
+        
+        eventTap = tap
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        print("ModifierKeyMonitor: Started monitoring for \(modifierKey.displayName)")
     }
     
     func stop() {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
-                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             }
+            CFMachPortInvalidate(tap)
         }
         eventTap = nil
         runLoopSource = nil
