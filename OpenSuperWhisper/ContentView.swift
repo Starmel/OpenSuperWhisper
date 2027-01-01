@@ -23,7 +23,10 @@ class ContentViewModel: ObservableObject {
     @Published var isLoadingMore = false
     @Published var canLoadMore = true
     @Published var recordingDuration: TimeInterval = 0
-    @Published private(set) var liveText = ""
+    /// A live dictation started in this window is shown as a temporary card at
+    /// the top of the list until it is saved, discarded or cancelled.
+    @Published var isLiveDictation = false
+    @Published var liveText = ""
     private var live: TinyLiveSession?
     @Published var microphoneService = MicrophoneService.shared
     @Published var shouldClearSearch = false
@@ -223,10 +226,35 @@ class ContentViewModel: ObservableObject {
         recorder.isRecording
     }
     
-    func resetAfterRecordingFailure() {
+    private func endLiveDictation() {
         live?.cancel()
         live = nil
         liveText = ""
+        isLiveDictation = false
+    }
+
+    /// Discards the recording in progress together with its temporary card.
+    func cancelRecording() {
+        guard state == .recording || state == .connecting else { return }
+        recorder.cancelRecording()
+        resetAfterRecordingFailure()
+    }
+
+    /// Swaps the temporary card for the saved recording in a single update.
+    func showSavedRecording(_ recording: Recording) {
+        endLiveDictation()
+        if !currentSearchQuery.isEmpty {
+            shouldClearSearch = true
+            currentSearchQuery = ""
+        }
+        // The store's change notification may already have reloaded the list.
+        if !recordings.contains(where: { $0.id == recording.id }) {
+            recordings.insert(recording, at: 0)
+        }
+    }
+
+    func resetAfterRecordingFailure() {
+        endLiveDictation()
         RecordingSessionController.shared.finish(recordingSessionID)
         recordingSessionID = nil
         state = .idle
@@ -258,9 +286,10 @@ class ContentViewModel: ObservableObject {
             var committed = ""
             live = TinyLiveSession(mode: .preview) { [weak self] delta, partial in
                 guard let self, self.recordingSessionID == id else { return }
-                committed = String((committed + delta).suffix(180))
-                self.liveText = committed + " " + partial
+                committed += delta
+                self.liveText = (committed + " " + partial).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            isLiveDictation = true
         }
         recorder.startRecording(sessionID: id, onSamples: live?.push)
     }
@@ -282,9 +311,7 @@ class ContentViewModel: ObservableObject {
             guard let self = self else { return }
             let sessionID = self.recordingSessionID
             defer {
-                self.live?.cancel()
-                self.live = nil
-                self.liveText = ""
+                self.endLiveDictation()
                 RecordingSessionController.shared.finish(sessionID)
                 self.recordingSessionID = nil
             }
@@ -323,12 +350,7 @@ class ContentViewModel: ObservableObject {
                         do { try await self.recordingStore.addRecordingSync(newRecording) }
                         catch { throw PreservedAudioError(url: newRecording.url, underlying: error) }
                         await MainActor.run {
-                            
-                            if !self.currentSearchQuery.isEmpty {
-                                self.shouldClearSearch = true
-                                self.currentSearchQuery = ""
-                            }
-                            self.recordings.insert(newRecording, at: 0)
+                            self.showSavedRecording(newRecording)
                         }
 
                         print("Transcription result: \(text)")
@@ -480,8 +502,25 @@ struct ContentView: View {
                     .cornerRadius(20)
                     .padding([.horizontal, .top])
 
+                    ScrollViewReader { scrollProxy in
                     ScrollView(showsIndicators: false) {
-                        if viewModel.recordings.isEmpty {
+                        if viewModel.isLiveDictation {
+                            LiveDictationCard(
+                                text: viewModel.liveText,
+                                duration: viewModel.recordingDuration,
+                                state: viewModel.state,
+                                onCancel: { viewModel.cancelRecording() }
+                            )
+                            .padding(.horizontal)
+                            .padding(.top, 16)
+                            .id(LiveDictationCard.scrollID)
+                            .transition(.opacity)
+                        }
+
+                        if viewModel.recordings.isEmpty && viewModel.isLiveDictation && debouncedSearchText.isEmpty {
+                            // The temporary card replaces the "no recordings" tip.
+                            EmptyView()
+                        } else if viewModel.recordings.isEmpty {
                             VStack(spacing: 16) {
                                 if !debouncedSearchText.isEmpty {
                                     // Show "no results" for search
@@ -576,9 +615,15 @@ struct ContentView: View {
                                 }
                             }
                             .padding(.horizontal)
-                            .padding(.top, 16)
+                            .padding(.top, viewModel.isLiveDictation ? 0 : 16)
                         }
                     }
+                    .onChange(of: viewModel.isLiveDictation) { _, isLive in
+                        guard isLive else { return }
+                        withAnimation { scrollProxy.scrollTo(LiveDictationCard.scrollID, anchor: .top) }
+                    }
+                    }
+                    .animation(.easeInOut(duration: 0.2), value: viewModel.isLiveDictation)
                     .animation(.easeInOut(duration: 0.2), value: viewModel.recordings.count)
                     .animation(.easeInOut(duration: 0.2), value: debouncedSearchText.isEmpty)
                     .overlay(alignment: .top) {
@@ -597,13 +642,6 @@ struct ContentView: View {
                     }
 
                     VStack(spacing: 16) {
-                        if !viewModel.liveText.isEmpty {
-                            Text(viewModel.liveText)
-                                .lineLimit(3).truncationMode(.head)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
                         Button(action: {
                             if viewModel.isRecording {
                                 viewModel.startDecoding()
@@ -1165,6 +1203,102 @@ struct RecordingRow: View {
             isHovered = hovering
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// A dictation in progress. Laid out like RecordingRow, which replaces it once
+/// saved; the dashed border and dimmed text mark it as not final yet. The
+/// record button already signals the recording, so the card does not repeat it.
+struct LiveDictationCard: View {
+    static let scrollID = "live-dictation"
+
+    let text: String
+    let duration: TimeInterval
+    let state: RecordingState
+    let onCancel: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isCapturing: Bool { state == .recording || state == .connecting }
+
+    private var statusText: String {
+        switch state {
+        case .connecting: return "Connecting..."
+        case .recording: return "Recording..."
+        default: return "Finishing..."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TextWithCursor(text: text, isActive: state == .recording)
+                .font(.body)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                // A long dictation keeps its newest lines visible.
+                .frame(maxWidth: .infinity, maxHeight: 128, alignment: .bottomLeading)
+                .clipped()
+                .padding(.horizontal, 12)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+
+            Divider()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusText)
+                        .font(.subheadline)
+                    Text(TextUtil.formatDuration(duration))
+                        .font(.caption.monospacedDigit())
+                }
+                .foregroundColor(.secondary)
+
+                Spacer()
+
+                if isCapturing {
+                    Button(action: onCancel) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Cancel dictation")
+                    .accessibilityLabel("Cancel dictation")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+        .background(ThemePalette.cardBackground(colorScheme).opacity(0.4))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+        )
+        .padding(.vertical, 4)
+    }
+}
+
+/// Text being dictated with a blinking caret after its last character. The
+/// caret is part of the text, so it follows line wrapping; while hidden it is
+/// transparent rather than removed, so blinking never reflows the text.
+struct TextWithCursor: View {
+    let text: String
+    let isActive: Bool
+
+    var body: some View {
+        // A fixed origin keeps the rhythm when the card is redrawn.
+        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 0.5)) { context in
+            let isVisible = isActive && Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
+            // The word joiner keeps the caret on the line of the last word.
+            Text(text + "\u{2060}")
+                + Text("|")
+                .foregroundColor(isVisible ? .secondary : .clear)
+        }
+        .accessibilityLabel(text.isEmpty ? "Waiting for speech" : text)
     }
 }
 

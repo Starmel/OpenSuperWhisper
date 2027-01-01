@@ -28,8 +28,10 @@ class IndicatorViewModel: ObservableObject {
     @Published var isConfirmingCancel = false
     @Published var recorder: AudioRecorder = .shared
     let mode = TinyDictationMode.current
-    @Published private(set) var liveText = ""
-    @Published private(set) var liveStatus = ""
+    @Published var liveText = ""
+    /// Recognized text is not reaching the editor (focus moved, no usable
+    /// target); it is still saved to history.
+    @Published var isLiveOutputPaused = false
     private var live: TinyLiveSession?
     private var target: TinyTypingTarget?
     private var output: TinyLiveOutput?
@@ -42,7 +44,7 @@ class IndicatorViewModel: ObservableObject {
             guard let self, self.recordingSessionID == id, self.live != nil else { return }
             self.committed = String((self.committed + delta).suffix(160))
             self.output?.append(delta)
-            if self.output?.stopped == true { self.liveStatus = "Typing paused · check history" }
+            if self.output?.stopped == true { self.isLiveOutputPaused = true }
             self.liveText = String((self.committed + " " + partial).suffix(180))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -65,10 +67,7 @@ class IndicatorViewModel: ObservableObject {
                 }
             }
         }
-        liveStatus = output != nil ? "Live Typing" : "Live Preview"
-        if target == nil && AppPreferences.shared.autoPasteTranscription {
-            liveStatus = "Preview · saved to history only"
-        }
+        isLiveOutputPaused = target == nil && AppPreferences.shared.autoPasteTranscription
     }
 
     private func endLive() {
@@ -79,6 +78,7 @@ class IndicatorViewModel: ObservableObject {
         livePasteboard = nil
         committed = ""
         liveText = ""
+        isLiveOutputPaused = false
     }
 
     private func deliver(_ text: String) async throws {
@@ -546,11 +546,24 @@ struct IndicatorWindow: View {
     /// need margins, otherwise the card edges are visibly clipped mid-animation.
     static let cardSize = CGSize(width: 200, height: 36)
     static let windowSize = CGSize(width: 256, height: 96)
-    static func panelSize(_ mode: TinyDictationMode) -> CGSize {
-        mode == .standard ? windowSize : CGSize(width: 440, height: 154)
-    }
-    static func contentSize(_ mode: TinyDictationMode) -> CGSize {
-        mode == .standard ? cardSize : CGSize(width: 380, height: 94)
+    static let horizontalPadding: CGFloat = 24
+    static let iconWidth: CGFloat = 24
+    static let iconSpacing: CGFloat = 8
+    static let textWidth = cardSize.width - 2 * horizontalPadding - iconWidth - iconSpacing
+
+    /// The last whole words of `text` that fit on the card's single line. A last
+    /// word that is too long on its own (or a script without spaces) is returned
+    /// as is; the label then truncates its beginning.
+    static func lastWords(of text: String, fitting width: CGFloat = textWidth) -> String {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        var result = ""
+        for word in text.split(whereSeparator: \.isWhitespace).reversed() {
+            let candidate = result.isEmpty ? String(word) : word + " " + result
+            let needed = (candidate as NSString).size(withAttributes: [.font: font]).width
+            if !result.isEmpty && needed.rounded(.up) > width { break }
+            result = candidate
+        }
+        return result
     }
     static let appearOffset: CGFloat = 20
     static let appearInitialScale: CGFloat = 0.5
@@ -582,24 +595,27 @@ struct IndicatorWindow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 
             case .recording:
-                HStack(spacing: 8) {
-                    RecordingIndicator(isBlinking: viewModel.isBlinking)
-                        .frame(width: 24)
+                HStack(spacing: Self.iconSpacing) {
+                    if viewModel.isLiveOutputPaused {
+                        Image(systemName: "pause.circle.fill")
+                            .foregroundColor(.orange)
+                            .frame(width: Self.iconWidth)
+                            .accessibilityLabel("Typing paused, text is saved to history")
+                    } else {
+                        RecordingIndicator(isBlinking: viewModel.isBlinking)
+                            .frame(width: Self.iconWidth)
+                    }
                     
                     if viewModel.isConfirmingCancel {
                         Text("Press Esc to cancel")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.orange)
                             .transition(.opacity)
-                    } else if viewModel.mode != .standard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(viewModel.liveStatus)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(viewModel.liveText.isEmpty ? "Listening…" : viewModel.liveText)
-                                .lineLimit(3).truncationMode(.head)
-                                .font(.system(size: 14, weight: .medium))
-                        }
+                    } else if !viewModel.liveText.isEmpty {
+                        Text(Self.lastWords(of: viewModel.liveText))
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.head)
                     } else {
                         Text("Recording...")
                             .font(.system(size: 13, weight: .semibold))
@@ -648,8 +664,8 @@ struct IndicatorWindow: View {
                 EmptyView()
             }
         }
-        .padding(.horizontal, 24)
-        .frame(height: Self.contentSize(viewModel.mode).height)
+        .padding(.horizontal, Self.horizontalPadding)
+        .frame(height: Self.cardSize.height)
         .background {
             rect
                 .fill(backgroundColor)
@@ -664,11 +680,11 @@ struct IndicatorWindow: View {
             }
         }
         .clipShape(rect)
-        .frame(width: Self.contentSize(viewModel.mode).width)
+        .frame(width: Self.cardSize.width)
         // The ideal size of the root view must match the panel: NSHostingView
         // resizes the window down to SwiftUI's ideal size, and a window sized
         // to the bare card clips the appear offset, bounce overshoot and shadow.
-        .frame(width: Self.panelSize(viewModel.mode).width, height: Self.panelSize(viewModel.mode).height)
+        .frame(width: Self.windowSize.width, height: Self.windowSize.height)
         // The appear/hide animation is NOT done in SwiftUI on purpose:
         // animating scaleEffect/offset/opacity re-rasterizes the card (material
         // + gradients + shadow) on the CPU every frame and stalls the main
