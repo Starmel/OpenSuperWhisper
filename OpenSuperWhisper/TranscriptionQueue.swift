@@ -270,6 +270,7 @@ class TranscriptionQueue: ObservableObject {
                 }
 
                 let finalURL = recording.url
+                let keepAudio = AppPreferences.shared.keepAudioRecordings
                 try await Task.detached(priority: .userInitiated) {
                     try? FileManager.default.createDirectory(
                         at: Recording.recordingsDirectory,
@@ -278,7 +279,11 @@ class TranscriptionQueue: ObservableObject {
 
                     if sourceURL.path != finalURL.path {
                         let isTemporary = sourceURL.path.hasPrefix(AudioRecorder.temporaryRecordingsDirectory.path)
-                        if FileManager.default.fileExists(atPath: finalURL.path) {
+                        if !keepAudio {
+                            // Text only: drop our temp recording, leave the
+                            // user's own file where it is and copy nothing.
+                            if isTemporary { try? FileManager.default.removeItem(at: sourceURL) }
+                        } else if FileManager.default.fileExists(atPath: finalURL.path) {
                             // Regeneration from the original file: the audio was
                             // already stored by the first transcription.
                             if isTemporary { try? FileManager.default.removeItem(at: sourceURL) }

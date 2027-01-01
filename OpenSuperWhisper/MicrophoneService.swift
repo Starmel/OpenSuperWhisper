@@ -12,6 +12,8 @@ class MicrophoneService: ObservableObject {
     
     private var deviceChangeObserver: Any?
     private var timer: Timer?
+    /// Serial, so results of consecutive discoveries are applied in order.
+    private let discoveryQueue = DispatchQueue(label: "MicrophoneService.discovery", qos: .userInitiated)
     
     struct AudioDevice: Identifiable, Equatable, Codable {
         let id: String
@@ -87,9 +89,13 @@ class MicrophoneService: ObservableObject {
 
     private init() {
         loadSavedMicrophone()
-        refreshAvailableMicrophones()
+        // AVCaptureDevice discovery can block for a long time (or forever) in
+        // CoreMediaIO, so it must not run on the thread that first touches
+        // `shared` — the main thread at launch. Until it completes, trust the
+        // saved selection so a hotkey pressed early still has a device.
+        currentMicrophone = selectedMicrophone
         setupDeviceMonitoring()
-        updateCurrentMicrophone()
+        reloadMicrophonesAsync()
     }
     
     deinit {
@@ -105,8 +111,7 @@ class MicrophoneService: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshAvailableMicrophones()
-            self?.updateCurrentMicrophone()
+            self?.reloadMicrophonesAsync()
         }
         
         NotificationCenter.default.addObserver(
@@ -114,12 +119,40 @@ class MicrophoneService: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshAvailableMicrophones()
-            self?.updateCurrentMicrophone()
+            self?.reloadMicrophonesAsync()
         }
     }
     
+    /// Discovers devices off the main thread, then publishes the result on main.
+    private func reloadMicrophonesAsync() {
+        discoveryQueue.async { [weak self] in
+            let devices = Self.discoverMicrophones()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.applyAvailableMicrophones(devices)
+                self.updateCurrentMicrophone()
+                // Observers that read the cached device (AudioRecorder.canRecord)
+                // have no other signal that the asynchronous load finished.
+                NotificationCenter.default.post(name: .microphoneDidChange, object: nil)
+            }
+        }
+    }
+    
+    /// Synchronous refresh; blocks on AVFoundation, so keep it off the launch path.
     func refreshAvailableMicrophones() {
+        applyAvailableMicrophones(Self.discoverMicrophones())
+    }
+    
+    private func applyAvailableMicrophones(_ devices: [AudioDevice]) {
+        availableMicrophones = devices
+        
+        if availableMicrophones.isEmpty {
+            selectedMicrophone = nil
+            currentMicrophone = nil
+        }
+    }
+    
+    private static func discoverMicrophones() -> [AudioDevice] {
         let deviceTypes: [AVCaptureDevice.DeviceType]
         if #available(macOS 14.0, *) {
             deviceTypes = [.microphone, .external]
@@ -133,7 +166,7 @@ class MicrophoneService: ObservableObject {
             position: .unspecified
         )
         
-        availableMicrophones = discoverySession.devices
+        return discoverySession.devices
             .filter { device in
                 !device.uniqueID.contains("CADefaultDeviceAggregate")
             }
@@ -146,14 +179,9 @@ class MicrophoneService: ObservableObject {
                     isBuiltIn: isBuiltIn
                 )
             }
-        
-        if availableMicrophones.isEmpty {
-            selectedMicrophone = nil
-            currentMicrophone = nil
-        }
     }
     
-    private func isBuiltInDevice(_ device: AVCaptureDevice) -> Bool {
+    private static func isBuiltInDevice(_ device: AVCaptureDevice) -> Bool {
         #if os(macOS)
         if #available(macOS 14.0, *) {
             if device.deviceType == .microphone {

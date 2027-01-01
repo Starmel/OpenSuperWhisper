@@ -56,6 +56,7 @@ class TranscriptionService: ObservableObject {
             return
         }
         isShuttingDown = true
+        idleUnloadTask?.cancel()
         engineLoadTask?.cancel()
         cancelTranscription()
         let engine = currentEngine
@@ -87,7 +88,53 @@ class TranscriptionService: ObservableObject {
         await task.value
     }
 
+    // MARK: - Idle unload
+
+    private var idleUnloadTask: Task<Void, Never>?
+    /// Set by an idle unload: the engine is gone on purpose and is loaded
+    /// again on demand, without the "loading model" UI.
+    private(set) var isUnloadedForIdle = false
+    var isEngineLoaded: Bool { currentEngine != nil }
+
+    /// (Re)starts the idle countdown. Called whenever the engine was just
+    /// used or loaded, and when the setting changes.
+    func scheduleIdleUnload(after interval: TimeInterval? = nil) {
+        idleUnloadTask?.cancel()
+        idleUnloadTask = nil
+        let seconds = interval ?? TimeInterval(AppPreferences.shared.modelUnloadAfterMinutes) * 60
+        guard seconds > 0, !isShuttingDown else { return }
+        idleUnloadTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.unloadIfIdle(retryAfter: seconds)
+        }
+    }
+
+    /// Releases the model unless something is using it; in that case the
+    /// countdown starts over.
+    func unloadIfIdle(retryAfter: TimeInterval? = nil) {
+        guard !isShuttingDown, currentEngine != nil else { return }
+        guard transcriptionTask == nil, engineLoadTask == nil,
+              !RecordingSessionController.shared.hasSession else {
+            scheduleIdleUnload(after: retryAfter)
+            return
+        }
+        (currentEngine as? WhisperEngine)?.unload()
+        currentEngine = nil
+        recordingPreparation = nil
+        isUnloadedForIdle = true
+    }
+
+    /// Starts loading again after an idle unload. `isLoading` stays false:
+    /// this is a background reload, not a state the UI should block on.
+    private func reloadAfterIdleIfNeeded() {
+        guard isUnloadedForIdle, currentEngine == nil, engineLoadTask == nil, !isShuttingDown else { return }
+        loadEngine(selection: engineSelection ?? .current, silent: true)
+    }
+
     func prepareForRecording() {
+        // Recording has started: use the time the user speaks to reload.
+        reloadAfterIdleIfNeeded()
         guard !isShuttingDown, !isLoading, transcriptionTask == nil, recordingPreparation == nil,
               let engine = currentEngine as? WhisperEngine else { return }
         let task = Task.detached(priority: .userInitiated) {
@@ -173,9 +220,9 @@ class TranscriptionService: ObservableObject {
         progress = 0.0
     }
     
-    func loadEngine(selection: EngineSelection) {
+    func loadEngine(selection: EngineSelection, silent: Bool = false) {
         guard !isShuttingDown else { return }
-        guard selection != engineSelection || (!isLoading && currentEngine == nil) else { return }
+        guard selection != engineSelection || (engineLoadTask == nil && currentEngine == nil) else { return }
         engineLoadTask?.cancel()
         engineSelection = selection
         let id = UUID()
@@ -183,7 +230,8 @@ class TranscriptionService: ObservableObject {
         currentEngine = nil
         recordingPreparation = nil
         loadingError = nil
-        isLoading = true
+        isLoading = !silent
+        isUnloadedForIdle = false
         let loader = engineLoader
         let task = Task.detached(priority: .userInitiated) {
             let engine = try await loader(selection)
@@ -210,13 +258,16 @@ class TranscriptionService: ObservableObject {
         engineLoadID = nil
         isLoading = false
         switch result {
-        case .success(let engine): currentEngine = engine
+        case .success(let engine):
+            currentEngine = engine
+            scheduleIdleUnload()
         case .failure(let error): loadingError = error.localizedDescription
         }
     }
 
     func waitUntilReady() async throws {
         guard !isShuttingDown else { throw CancellationError() }
+        reloadAfterIdleIfNeeded()
         while let task = engineLoadTask, let id = engineLoadID {
             let result = await task.result
             try Task.checkCancellation()
@@ -393,6 +444,7 @@ class TranscriptionService: ObservableObject {
                 isConverting = false
                 currentSegment = ""
                 progress = wasCancelled ? 0.0 : 1.0
+                scheduleIdleUnload()
             }
         }
         

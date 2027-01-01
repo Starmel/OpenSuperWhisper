@@ -139,12 +139,22 @@ class AudioRecorder: NSObject, ObservableObject {
         notificationSound = sound
     }
     
-    func startRecording(sessionID: UUID = UUID()) {
+    /// Plays the start sound for a recording that was started silently
+    /// (see `startRecording(playSound:)`), if the user has it enabled.
+    func playStartSound() {
+        guard AppPreferences.shared.playSoundOnRecordStart else { return }
+        workQueue.async {
+            guard self.recordingSession != nil else { return }
+            self.playNotificationSound()
+        }
+    }
+
+    func startRecording(sessionID: UUID = UUID(), playSound allowSound: Bool = true) {
         // Everything below costs CoreAudio HAL round-trips (device queries,
         // AudioQueue start for the notification sound) — 20-35 ms that used to
         // block the main thread right when the indicator appear animation
         // starts, so the whole start sequence runs on the work queue.
-        let playSound = AppPreferences.shared.playSoundOnRecordStart
+        let playSound = allowSound && AppPreferences.shared.playSoundOnRecordStart
         // MicrophoneService state is mutated on the main thread; take the
         // cached device here (callers are on main) instead of on the queue.
         let selectedMic = MicrophoneService.shared.getActiveMicrophone()

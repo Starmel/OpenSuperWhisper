@@ -131,7 +131,9 @@ class IndicatorViewModel: ObservableObject {
         _ = delegate?.didFinishDecoding(from: self)
     }
 
-    func startRecording() {
+    /// `playStartSound: false` starts capturing silently; the caller plays the
+    /// sound later, once it knows the press was intentional.
+    func startRecording(playStartSound: Bool = true) {
         // getActiveMicrophone() only reads the cached currentMicrophone, so
         // this guard costs no CoreAudio HAL round-trip on the main thread.
         // Checked first: "busy" would be a misleading answer when recording
@@ -157,7 +159,7 @@ class IndicatorViewModel: ObservableObject {
         startBlinking()
         recordingStartedAt = Date()
         
-        recorder.startRecording(sessionID: id)
+        recorder.startRecording(sessionID: id, playSound: playStartSound)
     }
     
     func handleCancelRequest() -> Bool {
@@ -276,7 +278,7 @@ class IndicatorViewModel: ObservableObject {
                         sourceFileURL: nil
                     )
 
-                    try recorder.moveTemporaryRecording(from: tempURL, to: newRecording.url)
+                    try RecordingStore.storeTranscribedAudio(from: tempURL, to: newRecording.url)
                     savedRecording = newRecording
                     do { try await self.recordingStore.addRecordingSync(newRecording) }
                     catch { throw PreservedAudioError(url: newRecording.url, underlying: error) }

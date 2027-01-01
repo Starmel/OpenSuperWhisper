@@ -190,6 +190,12 @@ class SettingsViewModel: ObservableObject {
         }
     }
     
+    @Published var strictHoldToRecord: Bool = AppPreferences.shared.strictHoldToRecord {
+        didSet {
+            AppPreferences.shared.strictHoldToRecord = strictHoldToRecord
+        }
+    }
+
     @Published var holdToRecord: Bool {
         didSet {
             AppPreferences.shared.holdToRecord = holdToRecord
@@ -850,6 +856,16 @@ struct SettingsView: View {
                             }
                         }
                         
+                        Text("Memory")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                            .padding(.top, 8)
+                        
+                        ModelMemorySettingsView()
+                            .padding(12)
+                            .background(Color(.controlBackgroundColor).opacity(0.5))
+                            .cornerRadius(8)
+                        
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("Models Directory:")
@@ -868,6 +884,7 @@ struct SettingsView: View {
                                 .foregroundColor(.secondary)
                                 .textSelection(.enabled)
                                 .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Color(.textBackgroundColor).opacity(0.5))
                                 .cornerRadius(6)
                         }
@@ -890,6 +907,16 @@ struct SettingsView: View {
                             }
                         }
                         
+                        Text("Memory")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                            .padding(.top, 8)
+                        
+                        ModelMemorySettingsView()
+                            .padding(12)
+                            .background(Color(.controlBackgroundColor).opacity(0.5))
+                            .cornerRadius(8)
+                        
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("Models Directory:")
@@ -910,6 +937,7 @@ struct SettingsView: View {
                                 .foregroundColor(.secondary)
                                 .textSelection(.enabled)
                                 .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Color(.textBackgroundColor).opacity(0.5))
                                 .cornerRadius(6)
                         }
@@ -921,8 +949,10 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.controlBackgroundColor).opacity(0.3))
             .cornerRadius(12)
+            // Inside the scroll view, like the other tabs: padding around the
+            // ScrollView itself would push the scroll bar away from the edge.
+            .padding()
         }
-        .padding()
     }
     
     private var transcriptionSettings: some View {
@@ -1057,7 +1087,7 @@ struct SettingsView: View {
 
                 // Initial Prompt
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Initial Prompt")
+                    Text("Initial Prompt (Whisper only)")
                         .font(.headline)
                         .foregroundColor(.primary)
                     
@@ -1071,10 +1101,18 @@ struct SettingsView: View {
                                 RoundedRectangle(cornerRadius: 8)
                                     .stroke(Color.gray.opacity(0.3), lineWidth: 1)
                             )
-                        
-                        Text("Optional text to guide the model's transcription")
+                            .disabled(viewModel.selectedEngine != "whisper")
+                            .opacity(viewModel.selectedEngine == "whisper" ? 1 : 0.5)
+
+                        Text("Optional context for Whisper, such as vocabulary, names or style. It is a hint, not a set of cleanup rules.")
                             .font(.caption)
                             .foregroundColor(.secondary)
+
+                        if viewModel.selectedEngine != "whisper" {
+                            Text("Not used by Parakeet. Your prompt is saved and applies when you switch to Whisper.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
                 .padding()
@@ -1413,6 +1451,22 @@ struct SettingsView: View {
                         }
                         
                         HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Hold only")
+                                    .font(.subheadline)
+                                Text("Record only while the shortcut is held; a short tap does nothing")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $viewModel.strictHoldToRecord)
+                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
+                                .labelsHidden()
+                        }
+                        .disabled(!viewModel.holdToRecord)
+                        .opacity(viewModel.holdToRecord ? 1 : 0.5)
+                        
+                        HStack {
                             Text("Play sound when recording starts")
                                 .font(.subheadline)
                             Spacer()
@@ -1579,8 +1633,9 @@ struct FluidAudioModelDownloadItemView: View {
     @State private var showError = false
     @State private var errorMessage = ""
     
+    // The checkmark means "used for transcription", so the engine must match too.
     var isSelected: Bool {
-        viewModel.fluidAudioModelVersion == model.version
+        viewModel.selectedEngine == "fluidaudio" && viewModel.fluidAudioModelVersion == model.version
     }
     
     var body: some View {
@@ -1667,8 +1722,53 @@ struct FluidAudioModelDownloadItemView: View {
     }
 }
 
+struct ModelMemorySettingsView: View {
+    @State private var minutes = AppPreferences.shared.modelUnloadAfterMinutes
+
+    static let options = [0, 1, 5, 15, 30, 60]
+
+    static func label(for minutes: Int) -> String {
+        switch minutes {
+        case 0: return "Never"
+        case 60: return "1 hour"
+        case 1: return "1 minute"
+        default: return "\(minutes) minutes"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Unload model when idle")
+                        .font(.subheadline)
+                    Text("Frees memory; the next dictation waits for the model to load again")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { minutes },
+                    set: { newValue in
+                        minutes = newValue
+                        AppPreferences.shared.modelUnloadAfterMinutes = newValue
+                        TranscriptionService.shared.scheduleIdleUnload()
+                    }
+                )) {
+                    ForEach(Self.options, id: \.self) { value in
+                        Text(Self.label(for: value)).tag(value)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 120)
+            }
+        }
+    }
+}
+
 struct RecordingStorageSettingsView: View {
     @State private var autoDeleteEnabled = AppPreferences.shared.autoDeleteRecordingsEnabled
+    @State private var keepAudio = AppPreferences.shared.keepAudioRecordings
     @State private var retentionDays = AppPreferences.shared.autoDeleteRecordingsAfterDays
     @State private var diskUsage: Int64 = 0
     @State private var showConfirmation = false
@@ -1692,6 +1792,27 @@ struct RecordingStorageSettingsView: View {
                     Text(ByteCountFormatter.string(fromByteCount: diskUsage, countStyle: .file))
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep audio recordings")
+                            .font(.subheadline)
+                        Text("Off: audio is deleted after transcription, only the text is kept")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { keepAudio },
+                        set: { newValue in
+                            keepAudio = newValue
+                            AppPreferences.shared.keepAudioRecordings = newValue
+                        }
+                    ))
+                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
+                    .labelsHidden()
+                    .help("Recordings without audio cannot be played or transcribed again")
                 }
 
                 HStack {
@@ -1806,8 +1927,9 @@ struct ModelDownloadItemView: View {
     @State private var showError = false
     @State private var errorMessage = ""
     
+    // The checkmark means "used for transcription", so the engine must match too.
     var isSelected: Bool {
-        if let selectedURL = viewModel.selectedModelURL {
+        if viewModel.selectedEngine == "whisper", let selectedURL = viewModel.selectedModelURL {
             let filename = model.filename
             return selectedURL.lastPathComponent == filename
         }

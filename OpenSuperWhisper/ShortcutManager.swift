@@ -26,6 +26,10 @@ class ShortcutManager {
     private var useMouseButtonHotkey = false
     /// True while the trigger press that started the current session is held.
     private var pressStartedSession = false
+    /// Hold-only mode: the press has not been held long enough yet to count.
+    /// Audio is already being captured (so no speech is lost), but the
+    /// indicator and the start sound wait for the confirmation.
+    private var awaitingHoldConfirmation = false
 
     init(registerShortcuts: Bool = true) {
         guard registerShortcuts else { return }
@@ -65,6 +69,7 @@ class ShortcutManager {
     @objc private func indicatorWindowDidHide() {
         activeVm = nil
         holdMode = false
+        awaitingHoldConfirmation = false
     }
     
     @objc private func hotkeySettingsChanged() {
@@ -161,6 +166,7 @@ class ShortcutManager {
     private func handleChord() {
         guard pressStartedSession else { return }
         pressStartedSession = false
+        awaitingHoldConfirmation = false
         holdWorkItem?.cancel()
         holdWorkItem = nil
         holdMode = false
@@ -172,6 +178,7 @@ class ShortcutManager {
         holdWorkItem?.cancel()
         holdMode = false
         pressStartedSession = false
+        awaitingHoldConfirmation = false
         
         let session = RecordingSessionController.shared
         if session.hasSession {
@@ -183,15 +190,37 @@ class ShortcutManager {
         guard activeVm == nil || IndicatorWindowManager.shared.isHiding else { return }
         let vm = IndicatorWindowManager.shared.prepare()
         activeVm = vm
-        vm.startRecording()
+        let holdOnly = AppPreferences.shared.holdToRecord && AppPreferences.shared.strictHoldToRecord
+        vm.startRecording(playStartSound: !holdOnly)
         pressStartedSession = true
         let cursorPosition = FocusUtils.getCurrentCursorPosition()
-        Task { @MainActor in
-            let anchorPoint = await Self.resolveAnchorPoint(timeoutNanoseconds: 150_000_000)
-            let point = FocusUtils.chooseIndicatorPoint(resolvedInputAnchor: anchorPoint, cursorPosition: cursorPosition)
-            IndicatorWindowManager.shared.presentWindow(for: vm, nearPoint: point)
+        let presentIndicator = {
+            Task { @MainActor in
+                let anchorPoint = await Self.resolveAnchorPoint(timeoutNanoseconds: 150_000_000)
+                let point = FocusUtils.chooseIndicatorPoint(resolvedInputAnchor: anchorPoint, cursorPosition: cursorPosition)
+                IndicatorWindowManager.shared.presentWindow(for: vm, nearPoint: point)
+            }
         }
+        if holdOnly {
+            // An accidental tap must leave no trace: nothing is shown or
+            // played until the trigger has stayed down for the threshold.
+            // The release always ends the recording.
+            holdMode = session.isCapturing
+            awaitingHoldConfirmation = true
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self, self.awaitingHoldConfirmation, self.activeVm === vm else { return }
+                self.awaitingHoldConfirmation = false
+                AudioRecorder.shared.playStartSound()
+                _ = presentIndicator()
+            }
+            holdWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdThreshold, execute: workItem)
+            return
+        }
+        _ = presentIndicator()
         if AppPreferences.shared.holdToRecord && session.isCapturing {
+            // A press held past the threshold is push-to-talk; a shorter
+            // tap toggles the recording on until the next press.
             let workItem = DispatchWorkItem { [weak self] in self?.holdMode = true }
             holdWorkItem = workItem
             DispatchQueue.main.asyncAfter(deadline: .now() + holdThreshold, execute: workItem)
@@ -234,13 +263,30 @@ class ShortcutManager {
         holdWorkItem = nil
         pressStartedSession = false
         
+        if awaitingHoldConfirmation {
+            // Released before the hold was confirmed: an accidental tap.
+            awaitingHoldConfirmation = false
+            holdMode = false
+            IndicatorWindowManager.shared.stopForce()
+            activeVm = nil
+            return
+        }
+        
         let holdToRecordEnabled = AppPreferences.shared.holdToRecord
         
         Task { @MainActor in
-            if holdToRecordEnabled && self.holdMode && self.activeVm != nil {
+            if Self.shouldStopOnRelease(holdToRecord: holdToRecordEnabled,
+                                        holdMode: self.holdMode,
+                                        hasActiveIndicator: self.activeVm != nil) {
                 IndicatorWindowManager.shared.stopRecording()
             }
             self.holdMode = false
         }
+    }
+
+    /// `holdMode` is set once a press counts as "held": after the hold
+    /// threshold by default, or immediately in strict mode.
+    nonisolated static func shouldStopOnRelease(holdToRecord: Bool, holdMode: Bool, hasActiveIndicator: Bool) -> Bool {
+        holdToRecord && holdMode && hasActiveIndicator
     }
 }

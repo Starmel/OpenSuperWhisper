@@ -52,6 +52,18 @@ struct Recording: Identifiable, Codable, FetchableRecord, PersistableRecord, Equ
     var isPending: Bool {
         status == .pending || status == .converting || status == .transcribing
     }
+
+    /// False when the audio was not kept ("Keep audio recordings" off).
+    var hasStoredAudio: Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// Transcribing again needs the stored audio or the original imported file.
+    var canRegenerate: Bool {
+        if hasStoredAudio { return true }
+        guard let sourceFileURL, !sourceFileURL.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: sourceFileURL)
+    }
     
     var sourceFileName: String? {
         guard let sourceFileURL = sourceFileURL else { return nil }
@@ -216,6 +228,17 @@ class RecordingStore: ObservableObject {
             AppErrorCenter.shared.report("Recording could not be added to history",
                 message: "\(error.localizedDescription)\nOriginal audio location: \(audio.url.path)")
         }
+    }
+
+    /// Stores the audio of a finished dictation next to its history entry, or
+    /// deletes it when the user chose not to keep audio.
+    nonisolated static func storeTranscribedAudio(from tempURL: URL, to finalURL: URL,
+                                                  keepAudio: Bool = AppPreferences.shared.keepAudioRecordings) throws {
+        guard keepAudio else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        try AudioRecorder.shared.moveTemporaryRecording(from: tempURL, to: finalURL)
     }
 
     func addRecording(_ recording: Recording) {

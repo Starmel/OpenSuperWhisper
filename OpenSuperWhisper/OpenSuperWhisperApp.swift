@@ -173,6 +173,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         }
     }
 
+    /// Launching the app again while it is running (Finder, Dock, Spotlight)
+    /// must bring the main window back, including from the menu-bar-only state.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Without a window of our own, let SwiftUI create one.
+        !showMainWindow()
+    }
+
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
         let url = URL(fileURLWithPath: filename)
         guard isAudioFile(url) else {
@@ -452,6 +459,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
     private func adoptMainWindow(_ window: NSWindow) {
         mainWindow = window
         window.delegate = self
+        // The window is reused after the user closes it, see windowShouldClose.
+        window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 450, height: 400)
         window.maxSize = NSSize(width: 450, height: 900)
 
@@ -464,38 +473,63 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
 
     @objc private func anyWindowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, Self.isMainAppWindow(closing) else { return }
+        // A window that never became key was not adopted yet: keep it alive
+        // so showMainWindow can bring it back.
+        if mainWindow == nil {
+            closing.isReleasedWhenClosed = false
+            mainWindow = closing
+        }
         // Deferred so the check runs after the window has actually closed.
         DispatchQueue.main.async {
-            let anyMainWindowVisible = NSApplication.shared.windows.contains {
-                $0 !== closing && Self.isMainAppWindow($0) && $0.isVisible
-            }
-            if !anyMainWindowVisible {
-                NSApplication.shared.setActivationPolicy(.accessory)
-            }
+            self.becomeAccessoryIfNoMainWindowVisible(ignoring: closing)
         }
     }
 
-    func showMainWindow() {
+    private func becomeAccessoryIfNoMainWindowVisible(ignoring ignored: NSWindow? = nil) {
+        let anyMainWindowVisible = NSApplication.shared.windows.contains {
+            $0 !== ignored && Self.isMainAppWindow($0) && $0.isVisible
+        }
+        if !anyMainWindowVisible {
+            NSApplication.shared.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// Returns false when there is no main window to show yet.
+    @discardableResult
+    func showMainWindow() -> Bool {
+        // An explicit request to show the window overrides start-hidden, also
+        // for a window SwiftUI has not created yet.
+        hideMainWindowAtLaunch = false
         NSApplication.shared.setActivationPolicy(.regular)
 
-        if mainWindow == nil {
-            mainWindow = Self.resolveMainWindow()
+        if mainWindow == nil, let window = Self.resolveMainWindow() {
+            adoptMainWindow(window)
         }
 
-        if let window = mainWindow {
-            if !window.isVisible {
-                window.makeKeyAndOrderFront(nil)
-            }
-            window.orderFrontRegardless()
+        guard let window = mainWindow else {
             NSApplication.shared.activate(ignoringOtherApps: true)
-        } else {
-            let url = URL(string: "openSuperWhisper://openMainWindow")!
-            NSWorkspace.shared.open(url)
+            return false
         }
+
+        if !window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+        }
+        window.orderFrontRegardless()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        return true
     }
 }
 
 extension AppDelegate: NSWindowDelegate {
+    /// The main window is hidden instead of closed: a closed WindowGroup
+    /// window is torn down by SwiftUI and cannot be reopened from AppKit.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === mainWindow else { return true }
+        sender.orderOut(nil)
+        becomeAccessoryIfNoMainWindowVisible()
+        return false
+    }
+
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         return NSSize(width: 450, height: frameSize.height)
     }

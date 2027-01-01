@@ -178,7 +178,8 @@ class ModifierKeyMonitor {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         
         if let source = runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            // Always the main run loop, so stop() finds the source from any thread.
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             print("ModifierKeyMonitor: Started monitoring for \(modifierKey.displayName)")
         }
@@ -189,8 +190,10 @@ class ModifierKeyMonitor {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
-                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             }
+            // Disabling alone leaves the tap registered with the window server.
+            CFMachPortInvalidate(tap)
         }
         eventTap = nil
         runLoopSource = nil
@@ -215,11 +218,6 @@ class ModifierKeyMonitor {
         let isPressed = flags.contains(cgFlag)
         
         if isPressed && !isModifierPressed {
-            // Joining modifiers that are already held (⇧ then ⌘) completes a
-            // shortcut; it is not a press of the trigger on its own.
-            let others = flags.intersection([.maskCommand, .maskAlternate, .maskShift, .maskControl])
-                .subtracting(selectedModifierKey.cgEventFlag)
-            guard others.isEmpty else { return }
             isModifierPressed = true
             chordReported = false
             DispatchQueue.main.async {

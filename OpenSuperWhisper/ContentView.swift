@@ -296,7 +296,7 @@ class ContentViewModel: ObservableObject {
                             sourceFileURL: nil
                         )
 
-                        try recorder.moveTemporaryRecording(from: tempURL, to: newRecording.url)
+                        try RecordingStore.storeTranscribedAudio(from: tempURL, to: newRecording.url)
 
                         do { try await self.recordingStore.addRecordingSync(newRecording) }
                         catch { throw PreservedAudioError(url: newRecording.url, underlying: error) }
@@ -1056,6 +1056,8 @@ struct RecordingRow: View {
 
                 HStack(spacing: 16) {
                     if !isPending && recording.status != .failed && (isHovered || isPlaying) {
+                        // No audio is stored when "Keep audio recordings" is off.
+                        if isPlaying || recording.hasStoredAudio {
                         Button(action: {
                             if isPlaying {
                                 audioRecorder.stopPlaying()
@@ -1070,6 +1072,7 @@ struct RecordingRow: View {
                         }
                         .buttonStyle(.plain)
                         .transition(.opacity)
+                        }
 
                         Button(action: {
                             NSPasteboard.general.clearContents()
@@ -1086,7 +1089,7 @@ struct RecordingRow: View {
                         .transition(.opacity)
                     }
 
-                    if (recording.status == .completed || recording.status == .failed) && isHovered {
+                    if (recording.status == .completed || recording.status == .failed) && isHovered && recording.canRegenerate {
                         Button(action: {
                             onRegenerate()
                         }) {

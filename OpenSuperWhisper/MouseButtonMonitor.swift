@@ -112,7 +112,8 @@ class MouseButtonMonitor {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
 
         if let source = runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            // Always the main run loop, so stop() finds the source from any thread.
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             print("MouseButtonMonitor: Started monitoring for \(mouseButton.displayName)")
         }
@@ -123,8 +124,10 @@ class MouseButtonMonitor {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
-                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             }
+            // Disabling alone leaves the tap registered with the window server.
+            CFMachPortInvalidate(tap)
         }
         eventTap = nil
         runLoopSource = nil

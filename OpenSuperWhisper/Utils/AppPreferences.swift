@@ -133,6 +133,11 @@ final class AppPreferences {
 
     @UserDefault(key: "holdToRecord", defaultValue: true)
     var holdToRecord: Bool
+
+    /// Opt-in on top of Hold to Record: a short tap no longer latches the
+    /// recording on; releasing the trigger always stops it.
+    @UserDefault(key: "strictHoldToRecord", defaultValue: false)
+    var strictHoldToRecord: Bool
     
     @UserDefault(key: "addSpaceAfterSentence", defaultValue: true)
     var addSpaceAfterSentence: Bool
@@ -149,6 +154,16 @@ final class AppPreferences {
 
     @UserDefault(key: "startHiddenInMenuBar", defaultValue: false)
     var startHiddenInMenuBar: Bool
+
+    /// When off, the audio of a dictation or imported file is deleted once it
+    /// is transcribed; only the text stays in history.
+    @UserDefault(key: "keepAudioRecordings", defaultValue: true)
+    var keepAudioRecordings: Bool
+
+    /// Minutes of inactivity after which the model is released from memory.
+    /// 0 = keep it loaded. Default: one hour.
+    @UserDefault(key: "modelUnloadAfterMinutes", defaultValue: 60)
+    var modelUnloadAfterMinutes: Int
 
     @UserDefault(key: "autoDeleteRecordingsEnabled", defaultValue: false)
     var autoDeleteRecordingsEnabled: Bool
