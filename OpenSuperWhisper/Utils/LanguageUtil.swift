@@ -8,8 +8,9 @@ class LanguageUtil {
 
     static let parakeetV2Languages = ["en"]
 
+    /// "auto" passes no language hint: Parakeet v3 recognizes the language itself.
     static let parakeetV3Languages = [
-        "en", "de", "es", "ru", "fr", "pt", "pl", "nl", "sv", "it", "fi",
+        "auto", "en", "de", "es", "ru", "fr", "pt", "pl", "nl", "sv", "it", "fi",
         "bg", "hr", "cs", "da", "el", "et", "hu", "lv", "lt", "mt", "ro", "sk", "sl", "uk",
     ]
 
@@ -57,8 +58,8 @@ class LanguageUtil {
         return fluidAudioModelVersion == "v2" ? parakeetV2Languages : parakeetV3Languages
     }
 
-    static func fallbackLanguage(engine: String) -> String {
-        engine == "fluidaudio" ? "en" : "auto"
+    static func fallbackLanguage(engine: String, fluidAudioModelVersion: String) -> String {
+        engine == "fluidaudio" && fluidAudioModelVersion == "v2" ? "en" : "auto"
     }
 
     static func getSystemLanguage() -> String {

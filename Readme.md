@@ -33,7 +33,7 @@ Or from [GitHub releases page](https://github.com/Starmel/OpenSuperWhisper/relea
 
 ## Using tinyASR
 
-Choose **Settings → Model → tinyASR** or select tinyASR during first launch. Search **Languages** and choose **Download & Use**. If the language is already available, choose **Use**. The **Packs** tab lists the shared downloads and lets you remove them. For example, English, Russian and Ukrainian share a 33.4 MB pack. The first download adds about 6.5 MB for Silero VAD, TinyLID and TinyPar. The app verifies each archive before installation.
+Choose **Settings → Model → tinyASR** or select tinyASR during first launch. Open **Language Packs**, search for a language and choose **Download & Use**. Installed packs are listed first and can be removed there. Switch between installed languages and choose the dictation mode in **Settings → Transcription**. For example, English, Russian and Ukrainian share a 33.4 MB pack. The first download adds about 6.5 MB for Silero VAD, TinyLID and TinyPar. The app verifies each archive before installation.
 
 Choose a language in Settings or from the menu bar. **Auto-detect** selects one language per recording from all installed packs. Select a language explicitly to bypass detection or choose a writing system. The app remembers that choice for future automatic detection. Both recorded dictation and dropped files run locally. The file decoder keeps its last model loaded. Each live recording has its own streaming session.
 

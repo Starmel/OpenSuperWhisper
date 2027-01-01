@@ -192,7 +192,9 @@ class TranscriptionService: ObservableObject {
         } else if selection.engine == "fluidaudio" {
             engine = FluidAudioEngine(modelVersion: selection.modelVersion)
         } else {
-            guard let path = selection.modelPath else { throw TranscriptionError.contextInitializationFailed }
+            guard let path = selection.modelPath, FileManager.default.fileExists(atPath: path) else {
+                throw TranscriptionError.modelNotInstalled("Whisper")
+            }
             engine = WhisperEngine(modelPath: path)
         }
         try await engine.initialize()
@@ -283,6 +285,22 @@ class TranscriptionService: ObservableObject {
         try Task.checkCancellation()
         guard !isShuttingDown else { throw CancellationError() }
         guard currentEngine != nil else { throw TranscriptionError.contextInitializationFailed }
+    }
+
+    /// Forgets the loaded model after its files were deleted.
+    func unloadEngine() {
+        guard !isShuttingDown, transcriptionTask == nil,
+              !RecordingSessionController.shared.hasSession else { return }
+        idleUnloadTask?.cancel()
+        engineLoadTask?.cancel()
+        engineLoadTask = nil
+        engineLoadID = nil
+        engineSelection = nil
+        (currentEngine as? WhisperEngine)?.unload()
+        currentEngine = nil
+        recordingPreparation = nil
+        isLoading = false
+        isUnloadedForIdle = false
     }
 
     func reloadEngine() {
@@ -453,8 +471,21 @@ class TranscriptionService: ObservableObject {
     }
 }
 
-enum TranscriptionError: Error {
+enum TranscriptionError: LocalizedError, Equatable {
+    /// The engine's name.
+    case modelNotInstalled(String)
     case contextInitializationFailed
     case audioConversionFailed
     case processingFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .modelNotInstalled(let engine):
+            return "No \(engine) model is installed. Download one in Settings → Model."
+        case .contextInitializationFailed:
+            return "The speech model is not loaded. Select or download a model in Settings → Model."
+        case .audioConversionFailed: return "The audio could not be read."
+        case .processingFailed: return "The speech could not be transcribed."
+        }
+    }
 }

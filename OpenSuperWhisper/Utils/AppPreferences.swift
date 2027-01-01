@@ -75,14 +75,17 @@ final class AppPreferences {
         get { selectedEngine == "tinyasr" ? tinyLanguage : whisperLanguage }
         set {
             guard selectedEngine == "tinyasr" else { whisperLanguage = newValue; return }
-            tinyLanguage = newValue
-            if newValue != "auto" {
-                let base = newValue.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
-                tinyVariants = [newValue] + tinyVariants.filter { code in
-                    code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first != base
-                }
-            }
+            selectTinyLanguage(newValue)
         }
+    }
+
+    /// Selects a tinyASR language whichever engine is active, and remembers it
+    /// as the preferred variant for auto-detection.
+    func selectTinyLanguage(_ code: String) {
+        tinyLanguage = code
+        guard code != "auto" else { return }
+        func base(_ code: String) -> Substring? { code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first }
+        tinyVariants = [code] + tinyVariants.filter { base($0) != base(code) }
     }
 
     // Transcription settings
@@ -109,9 +112,6 @@ final class AppPreferences {
     
     @UserDefault(key: "beamSize", defaultValue: 5)
     var beamSize: Int
-    
-    @UserDefault(key: "debugMode", defaultValue: false)
-    var debugMode: Bool
     
     @UserDefault(key: "playSoundOnRecordStart", defaultValue: false)
     var playSoundOnRecordStart: Bool
@@ -146,6 +146,10 @@ final class AppPreferences {
     /// when switching back to Single Modifier Key mode.
     @UserDefault(key: "lastModifierOnlyHotkey", defaultValue: "leftCommand")
     var lastModifierOnlyHotkey: String
+
+    /// The same for Mouse Button mode.
+    @UserDefault(key: "lastMouseButtonHotkey", defaultValue: "middle")
+    var lastMouseButtonHotkey: String
     
     @UserDefault(key: "mouseButtonHotkey", defaultValue: "none")
     var mouseButtonHotkey: String

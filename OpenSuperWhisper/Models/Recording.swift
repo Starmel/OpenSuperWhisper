@@ -501,6 +501,10 @@ class RecordingStore: ObservableObject {
         }
     }
 
+    nonisolated func recordingsCount() async throws -> Int {
+        try await database().read { db in try Recording.fetchCount(db) }
+    }
+
     nonisolated static func recordingsDiskUsage() -> Int64 {
         let fileManager = FileManager.default
         guard let files = try? fileManager.contentsOfDirectory(

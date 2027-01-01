@@ -78,7 +78,8 @@ final class VADSettingsTests: XCTestCase {
 
 final class FluidAudioLanguageSettingsTests: XCTestCase {
     func testAllOfferedParakeetLanguagesHaveNativeLanguageHints() {
-        for code in LanguageUtil.parakeetV3Languages {
+        XCTAssertNil(Language(rawValue: "auto"), "Auto-detection must not force a script")
+        for code in LanguageUtil.parakeetV3Languages where code != "auto" {
             XCTAssertNotNil(Language(rawValue: code), "No FluidAudio hint for \(code)")
         }
     }

@@ -432,7 +432,11 @@ struct OnboardingView: View {
                             .foregroundColor(.secondary)
                         
                         if let layoutInfo = keyboardLayoutInfo {
-                            OnboardingKeyboardView(selectedShortcut: viewModel.selectedShortcut, layoutInfo: layoutInfo)
+                            KeyboardPreview(
+                                highlighted: viewModel.selectedShortcut == .keyCombination
+                                    ? [ModifierKey.leftOption.keyCode, 50] : [ModifierKey.rightOption.keyCode],
+                                layoutInfo: layoutInfo
+                            )
                         }
                         
                         HStack(spacing: 8) {
@@ -679,16 +683,21 @@ private struct KeyCap: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 4)
-                    .stroke(highlighted ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.08), lineWidth: 1)
+                    .stroke(highlighted ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.12), lineWidth: 1)
             )
-            .foregroundColor(highlighted ? .white : .secondary)
+            .foregroundColor(highlighted ? .primary : .secondary)
     }
 }
 
-struct OnboardingKeyboardView: View {
-    let selectedShortcut: OnboardingShortcutOption
+/// A drawing of the keyboard in the user's layout with some keys highlighted.
+struct KeyboardPreview: View {
+    /// Virtual key codes.
+    let highlighted: Set<UInt16>
     let layoutInfo: KeyboardLayoutInfo
-    
+    var width: CGFloat = 450 - 24
+    /// When set, clicking a modifier key reports it.
+    var onSelectModifier: ((ModifierKey) -> Void)?
+
     private let gap: CGFloat = 2
     private let pad: CGFloat = 6
     private let refUnits: CGFloat = 14.5
@@ -699,15 +708,19 @@ struct OnboardingKeyboardView: View {
     private static let row2Keycodes: [UInt16] = [0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39]
     private static let row3Keycodes: [UInt16] = [6, 7, 8, 9, 11, 45, 46, 43, 47, 44]
     
-    private func isHighlighted(_ id: String) -> Bool {
-        switch selectedShortcut {
-        case .keyCombination:
-            return id == "leftOption" || id == "tilde"
-        case .rightOption:
-            return id == "rightOption"
+    @ViewBuilder
+    private func key(_ code: UInt16, _ text: String? = nil, w: CGFloat, h: CGFloat) -> some View {
+        let cap = KeyCap(label: text ?? label(code), w: w, h: h, highlighted: highlighted.contains(code))
+        if let onSelectModifier,
+           let modifier = ModifierKey.allCases.first(where: { $0 != .none && $0.keyCode == code }) {
+            cap.contentShape(Rectangle())
+                .onTapGesture { onSelectModifier(modifier) }
+                .help("Use \(modifier.displayName)")
+        } else {
+            cap
         }
     }
-    
+
     private func label(_ keycode: UInt16) -> String {
         layoutInfo.labels[keycode] ?? ""
     }
@@ -745,61 +758,52 @@ struct OnboardingKeyboardView: View {
             
             VStack(spacing: gap) {
                 HStack(spacing: gap) {
-                    KeyCap(label: label(50), w: u, h: h, highlighted: isHighlighted("tilde"))
-                    ForEach(Array(Self.row0Keycodes.dropFirst()), id: \.self) { kc in
-                        KeyCap(label: label(kc), w: u, h: h, highlighted: false)
-                    }
-                    KeyCap(label: "⌫", w: backspace, h: h, highlighted: false)
+                    ForEach(Self.row0Keycodes, id: \.self) { key($0, w: u, h: h) }
+                    key(51, "⌫", w: backspace, h: h)
                 }
-                
+
                 HStack(spacing: gap) {
-                    KeyCap(label: "⇥", w: tab, h: h, highlighted: false)
-                    ForEach(Self.row1Keycodes, id: \.self) { kc in
-                        KeyCap(label: label(kc), w: u, h: h, highlighted: false)
-                    }
-                    KeyCap(label: label(42), w: u, h: h, highlighted: false)
+                    key(48, "⇥", w: tab, h: h)
+                    ForEach(Self.row1Keycodes, id: \.self) { key($0, w: u, h: h) }
+                    key(42, w: u, h: h)
                 }
-                
+
                 HStack(spacing: gap) {
-                    KeyCap(label: "⇪", w: caps, h: h, highlighted: false)
-                    ForEach(Self.row2Keycodes, id: \.self) { kc in
-                        KeyCap(label: label(kc), w: u, h: h, highlighted: false)
-                    }
-                    KeyCap(label: "⏎", w: caps, h: h, highlighted: false)
+                    key(57, "⇪", w: caps, h: h)
+                    ForEach(Self.row2Keycodes, id: \.self) { key($0, w: u, h: h) }
+                    key(36, "⏎", w: caps, h: h)
                 }
-                
+
                 HStack(spacing: gap) {
-                    KeyCap(label: "⇧", w: shift, h: h, highlighted: false)
-                    ForEach(Self.row3Keycodes, id: \.self) { kc in
-                        KeyCap(label: label(kc), w: u, h: h, highlighted: false)
-                    }
-                    KeyCap(label: "⇧", w: shift, h: h, highlighted: false)
+                    key(56, "⇧", w: shift, h: h)
+                    ForEach(Self.row3Keycodes, id: \.self) { key($0, w: u, h: h) }
+                    key(60, "⇧", w: shift, h: h)
                 }
-                
+
                 HStack(spacing: gap) {
-                    KeyCap(label: "fn", w: u, h: h, highlighted: false)
-                    KeyCap(label: "⌃", w: u, h: h, highlighted: false)
-                    KeyCap(label: "⌥", w: u, h: h, highlighted: isHighlighted("leftOption"))
-                    KeyCap(label: "⌘", w: cmd, h: h, highlighted: false)
-                    KeyCap(label: "", w: space, h: h, highlighted: false)
-                    KeyCap(label: "⌘", w: cmd, h: h, highlighted: false)
-                    KeyCap(label: "⌥", w: u, h: h, highlighted: isHighlighted("rightOption"))
-                    KeyCap(label: "←", w: u, h: h, highlighted: false)
+                    key(63, "fn", w: u, h: h)
+                    key(59, "⌃", w: u, h: h)
+                    key(58, "⌥", w: u, h: h)
+                    key(55, "⌘", w: cmd, h: h)
+                    key(49, "", w: space, h: h)
+                    key(54, "⌘", w: cmd, h: h)
+                    key(61, "⌥", w: u, h: h)
+                    key(123, "←", w: u, h: h)
                     VStack(spacing: 1) {
-                        KeyCap(label: "↑", w: u, h: h / 2 - 0.5, highlighted: false)
-                        KeyCap(label: "↓", w: u, h: h / 2 - 0.5, highlighted: false)
+                        key(126, "↑", w: u, h: h / 2 - 0.5)
+                        key(125, "↓", w: u, h: h / 2 - 0.5)
                     }
-                    KeyCap(label: "→", w: u, h: h, highlighted: false)
+                    key(124, "→", w: u, h: h)
                 }
             }
             .padding(pad)
         }
-        .frame(height: heightForWidth(450 - 24))
+        .frame(height: heightForWidth(width))
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color(.controlBackgroundColor).opacity(0.3))
         )
-        .animation(.easeInOut(duration: 0.2), value: selectedShortcut)
+        .animation(.easeInOut(duration: 0.2), value: highlighted)
     }
     
     private func heightForWidth(_ width: CGFloat) -> CGFloat {

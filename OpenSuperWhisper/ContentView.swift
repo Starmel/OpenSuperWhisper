@@ -218,10 +218,6 @@ class ContentViewModel: ObservableObject {
         recordingStore.deleteRecording(recording)
     }
     
-    func deleteAllRecordings() {
-        recordingStore.deleteAllRecordings()
-    }
-
     var isRecording: Bool {
         recorder.isRecording
     }
@@ -422,7 +418,6 @@ struct ContentView: View {
     @State private var isSettingsPresented = false
     @State private var searchText = ""
     @State private var debouncedSearchText = ""
-    @State private var showDeleteConfirmation = false
     @State private var searchTask: Task<Void, Never>? = nil
 
     private var currentShortcutDescription: String {
@@ -555,7 +550,7 @@ struct ContentView: View {
                                         .multilineTextAlignment(.center)
                                         .padding(.horizontal)
 
-                                    if let shortcut = KeyboardShortcuts.getShortcut(for: .toggleRecord) {
+                                    if !currentShortcutDescription.isEmpty {
                                         VStack(spacing: 8) {
                                             Text("Pro Tip:")
                                                 .font(.subheadline)
@@ -565,7 +560,7 @@ struct ContentView: View {
                                                 Text("Press")
                                                     .font(.subheadline)
                                                     .foregroundColor(.secondary)
-                                                Text(shortcut.description)
+                                                Text(currentShortcutDescription)
                                                     .font(.system(size: 16, weight: .medium))
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 3)
@@ -695,38 +690,6 @@ struct ContentView: View {
 
                             HStack(spacing: 12) {
                                 MicrophonePickerIconView(microphoneService: viewModel.microphoneService)
-                                
-                                if !viewModel.recordings.isEmpty {
-                                    Button(action: {
-                                        showDeleteConfirmation = true
-                                    }) {
-                                        Image(systemName: "trash")
-                                            .font(.title3)
-                                            .foregroundColor(.secondary)
-                                            .frame(width: 32, height: 32)
-                                            .background(ThemePalette.panelSurface(colorScheme))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 8)
-                                                    .stroke(ThemePalette.panelBorder(colorScheme), lineWidth: 1)
-                                            )
-                                            .cornerRadius(8)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Delete all recordings")
-                                    .confirmationDialog(
-                                        "Delete All Recordings",
-                                        isPresented: $showDeleteConfirmation,
-                                        titleVisibility: .visible
-                                    ) {
-                                        Button("Delete All", role: .destructive) {
-                                            viewModel.deleteAllRecordings()
-                                        }
-                                        Button("Cancel", role: .cancel) {}
-                                    } message: {
-                                        Text("Are you sure you want to delete all recordings? This action cannot be undone.")
-                                    }
-                                    .interactiveDismissDisabled()
-                                }
                                 
                                 Button(action: {
                                     isSettingsPresented.toggle()

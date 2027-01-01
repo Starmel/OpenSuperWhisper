@@ -340,9 +340,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         menu.addItem(microphoneMenu)
         
         menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"))
         
+        Self.addIcons(to: menu)
         statusItem?.menu = menu
+    }
+
+    /// SF Symbols for the top-level items, by title.
+    static let menuIcons = [
+        "OpenSuperWhisper": "macwindow",
+        "Language": "globe",
+        "Copy": "doc.on.doc",
+        "Microphone": "mic",
+        "Settings…": "gearshape",
+        "Quit": "power",
+    ]
+
+    static func addIcons(to menu: NSMenu) {
+        for item in menu.items {
+            guard let symbol = menuIcons[item.title] else { continue }
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
     }
     
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -387,6 +406,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableOb
         showMainWindow()
     }
     
+    @objc private func openSettings() {
+        showMainWindow()
+        // Posted once the window is on screen, so its sheet can appear.
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .openSettings, object: nil)
+        }
+    }
+
     @objc private func quitApp() {
         NSApplication.shared.terminate(nil)
     }

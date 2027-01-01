@@ -25,7 +25,12 @@ class FluidAudioEngine: TranscriptionEngine {
 
     func initialize() async throws {
         let version: AsrModelVersion = versionString == "v2" ? .v2 : .v3
-        
+
+        // Loading would silently download ~480 MB when the model is missing.
+        // Downloads only start from Settings or onboarding.
+        guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version) else {
+            throw TranscriptionError.modelNotInstalled("Parakeet")
+        }
         let models = try await AsrModels.downloadAndLoad(version: version)
         let manager = AsrManager(config: .default)
         try await manager.loadModels(models)

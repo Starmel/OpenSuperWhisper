@@ -18,13 +18,9 @@ class SettingsViewModel: ObservableObject {
             }
             selectedLanguage = AppPreferences.shared.transcriptionLanguage
             resetLanguageIfUnsupported()
-            // Loading Parakeet downloads its model when it is missing. Never
-            // start that ~480 MB download behind the user's back (dropping the
-            // working engine meanwhile): the row offers "Download", and the
-            // engine is loaded when that download finishes.
-            if selectedEngine == "fluidaudio", !isFluidAudioModelDownloaded(version: fluidAudioModelVersion) {
-                return
-            }
+            // Keep the working engine until this one has a model: the Model page
+            // says so and offers the download, which then loads the engine.
+            guard isSelectedEngineInstalled else { return }
             Task { @MainActor in
                 TranscriptionService.shared.reloadEngine()
             }
@@ -48,6 +44,26 @@ class SettingsViewModel: ObservableObject {
         LanguageUtil.supportedLanguages(engine: selectedEngine, fluidAudioModelVersion: fluidAudioModelVersion)
     }
     
+    /// Whether the selected engine has a model it can run with.
+    var isSelectedEngineInstalled: Bool {
+        switch selectedEngine {
+        case "tinyasr": return !TinyCatalog.installed().isEmpty
+        case "fluidaudio": return isFluidAudioModelDownloaded(version: fluidAudioModelVersion)
+        default: return selectedModelURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        }
+    }
+
+    /// Tells the user that switching the engine or model changed the language.
+    @Published private(set) var languageNotice: String?
+
+    private func fallBackToSupportedLanguage() {
+        let previous = selectedLanguage
+        selectedLanguage = LanguageUtil.fallbackLanguage(engine: selectedEngine,
+                                                         fluidAudioModelVersion: fluidAudioModelVersion)
+        languageNotice = "\(TinyCatalog.name(previous)) is not available with this model. "
+            + "Transcription language is now \(TinyCatalog.name(selectedLanguage))."
+    }
+
     private static let languageBeforeEngineSwitchKey = "languageBeforeEngineSwitch"
 
     func resetLanguageIfUnsupported() {
@@ -58,7 +74,7 @@ class SettingsViewModel: ObservableObject {
             if selectedEngine != "tinyasr", defaults.string(forKey: Self.languageBeforeEngineSwitchKey) == nil {
                 defaults.set(selectedLanguage, forKey: Self.languageBeforeEngineSwitchKey)
             }
-            selectedLanguage = LanguageUtil.fallbackLanguage(engine: selectedEngine)
+            fallBackToSupportedLanguage()
         } else if selectedEngine != "tinyasr",
                   let previous = defaults.string(forKey: Self.languageBeforeEngineSwitchKey),
                   supportedLanguages.contains(previous) {
@@ -76,9 +92,7 @@ class SettingsViewModel: ObservableObject {
     
     @Published var selectedModelURL: URL? {
         didSet {
-            if let url = selectedModelURL {
-                AppPreferences.shared.selectedWhisperModelPath = url.path
-            }
+            AppPreferences.shared.selectedWhisperModelPath = selectedModelURL?.path
         }
     }
 
@@ -106,6 +120,7 @@ class SettingsViewModel: ObservableObject {
     @Published var selectedLanguage: String {
         didSet {
             AppPreferences.shared.transcriptionLanguage = selectedLanguage
+            languageNotice = nil
             NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
         }
     }
@@ -158,12 +173,6 @@ class SettingsViewModel: ObservableObject {
         }
     }
 
-    @Published var debugMode: Bool {
-        didSet {
-            AppPreferences.shared.debugMode = debugMode
-        }
-    }
-    
     @Published var playSoundOnRecordStart: Bool {
         didSet {
             AppPreferences.shared.playSoundOnRecordStart = playSoundOnRecordStart
@@ -189,6 +198,9 @@ class SettingsViewModel: ObservableObject {
     @Published var mouseButtonHotkey: MouseButton {
         didSet {
             AppPreferences.shared.mouseButtonHotkey = mouseButtonHotkey.rawValue
+            if mouseButtonHotkey != .none {
+                AppPreferences.shared.lastMouseButtonHotkey = mouseButtonHotkey.rawValue
+            }
             NotificationCenter.default.post(name: .hotkeySettingsChanged, object: nil)
         }
     }
@@ -237,13 +249,16 @@ class SettingsViewModel: ObservableObject {
 
     private let downloadWhisper: (URL, String, @escaping (Double) -> Void) async throws -> Void
 
+    private let removeItem: (URL) throws -> Void
+
     private let downloadFluid: (AsrModelVersion, ProgressHandler?) async throws -> AsrModels
 
     init(downloadWhisper: @escaping (URL, String, @escaping (Double) -> Void) async throws -> Void = {
         try await WhisperModelManager.shared.downloadModel(url: $0, name: $1, progressCallback: $2)
     }, downloadFluid: @escaping (AsrModelVersion, ProgressHandler?) async throws -> AsrModels = {
         try await AsrModels.downloadAndLoad(version: $0, progressHandler: $1)
-    }) {
+    }, removeItem: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) {
+        self.removeItem = removeItem
         self.downloadFluid = downloadFluid
         self.downloadWhisper = downloadWhisper
         let prefs = AppPreferences.shared
@@ -258,7 +273,6 @@ class SettingsViewModel: ObservableObject {
         self.initialPrompt = prefs.initialPrompt
         self.useBeamSearch = prefs.useBeamSearch
         self.beamSize = prefs.beamSize
-        self.debugMode = prefs.debugMode
         self.playSoundOnRecordStart = prefs.playSoundOnRecordStart
         self.useAsianAutocorrect = prefs.useAsianAutocorrect
         self.modifierOnlyHotkey = ModifierKey(rawValue: prefs.modifierOnlyHotkey) ?? .none
@@ -278,9 +292,8 @@ class SettingsViewModel: ObservableObject {
         initializeFluidAudioModels()
         
         if !supportedLanguages.contains(selectedLanguage) {
-            let fallback = LanguageUtil.fallbackLanguage(engine: selectedEngine)
-            selectedLanguage = fallback
-            AppPreferences.shared.transcriptionLanguage = fallback
+            fallBackToSupportedLanguage()
+            AppPreferences.shared.transcriptionLanguage = selectedLanguage
             NotificationCenter.default.post(name: .appPreferencesLanguageChanged, object: nil)
         }
     }
@@ -322,6 +335,30 @@ class SettingsViewModel: ObservableObject {
         initializeDownloadableModels()
     }
     
+    /// Deletes a downloaded Whisper model. When it was in use, another
+    /// installed one takes over; without any, the engine is unloaded.
+    func deleteModel(_ model: SettingsDownloadableModel) throws {
+        let url = WhisperModelManager.shared.modelsDirectory.appendingPathComponent(model.filename)
+        try removeItem(url)
+        availableModels.removeAll { $0.lastPathComponent == model.filename }
+        initializeDownloadableModels()
+        guard selectedModelURL?.lastPathComponent == model.filename else { return }
+        // SettingsView reloads the engine when the selection changes.
+        selectedModelURL = availableModels.first
+        if selectedModelURL == nil { TranscriptionService.shared.unloadEngine() }
+    }
+
+    func deleteFluidAudioModel(_ model: SettingsFluidAudioModel) throws {
+        try removeItem(AsrModels.defaultCacheDirectory(for: model.version == "v2" ? .v2 : .v3))
+        initializeFluidAudioModels()
+        guard fluidAudioModelVersion == model.version else { return }
+        if let other = downloadableFluidAudioModels.first(where: { $0.isDownloaded && $0.version != model.version }) {
+            fluidAudioModelVersion = other.version
+        } else {
+            TranscriptionService.shared.unloadEngine()
+        }
+    }
+
     /// The view model that currently runs a model download. The download task
     /// keeps it alive after the Settings sheet is closed; reopening Settings
     /// picks it up again instead of showing an idle "Download" button next to
@@ -732,816 +769,6 @@ struct Settings {
     }
 }
 
-struct SettingsView: View {
-    @StateObject private var viewModel = SettingsViewModel.current()
-    @StateObject private var permissionsManager = PermissionsManager()
-    @Environment(\.dismiss) var dismiss
-    @State private var isRecordingNewShortcut = false
-    @State private var selectedTab = 0
-    @State private var previousModelURL: URL?
-    
-    private var sheetSize: CGSize {
-        let visibleFrame = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
-        let width = min(550, visibleFrame.width - 40)
-        let height = min(500, visibleFrame.height - 60)
-        return CGSize(width: width, height: height)
-    }
-    
-    var body: some View {
-        // A segmented switch instead of TabView: in a fixed-size sheet the
-        // system tab bar collapses into one unreadable control on newer macOS.
-        VStack(spacing: 12) {
-            Picker("", selection: $selectedTab) {
-                Label("Shortcuts", systemImage: "command").tag(0)
-                Label("Model", systemImage: "cpu").tag(1)
-                Label("Transcription", systemImage: "text.bubble").tag(2)
-                Label("Advanced", systemImage: "gear").tag(3)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-
-            Group {
-                switch selectedTab {
-                case 0: shortcutSettings
-                case 1: modelSettings
-                case 2: transcriptionSettings
-                default: advancedSettings
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding()
-        .frame(width: sheetSize.width, height: sheetSize.height)
-        .background(Color(.windowBackgroundColor))
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                Button("Done") {
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                
-                Spacer()
-                
-                Link(destination: URL(string: "https://github.com/Starmel/OpenSuperWhisper")!) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "star")
-                            .font(.system(size: 10))
-                        Text("GitHub")
-                            .font(.system(size: 11))
-                    }
-                    .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding()
-            .background(Color(.windowBackgroundColor))
-        }
-        .onAppear {
-            previousModelURL = viewModel.selectedModelURL
-            if viewModel.selectedEngine == "fluidaudio" {
-                viewModel.initializeFluidAudioModels()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .appPreferencesLanguageChanged)) { _ in
-            let language = AppPreferences.shared.transcriptionLanguage
-            if viewModel.selectedLanguage != language { viewModel.selectedLanguage = language }
-        }
-        .onChange(of: viewModel.selectedEngine) { _, newEngine in
-            if newEngine == "fluidaudio" {
-                viewModel.initializeFluidAudioModels()
-            }
-        }
-        .onChange(of: viewModel.selectedModelURL) { _, newURL in
-            if viewModel.selectedEngine == "whisper", let modelPath = newURL?.path {
-                Task { @MainActor in
-                    TranscriptionService.shared.reloadModel(with: modelPath)
-                }
-            }
-        }
-    }
-    
-    private var modelSettings: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Speech Recognition Engine")
-                    .font(.headline)
-                    .foregroundColor(.primary)
-                
-                Picker("Engine", selection: $viewModel.selectedEngine) {
-                    Text("Parakeet").tag("fluidaudio")
-                    Text("Whisper").tag("whisper")
-                    Text("tinyASR").tag("tinyasr")
-                }
-                .pickerStyle(.segmented)
-                .padding(.bottom, 8)
-                
-                if viewModel.selectedEngine == "whisper" {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Whisper Model")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                        
-                        Text("Download Models")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .padding(.top, 8)
-                        
-                        VStack(spacing: 12) {
-                            ForEach($viewModel.downloadableModels) { $model in
-                                if SettingsDownloadableModels.isVisible(model,
-                                        selectedLanguage: viewModel.selectedLanguage,
-                                        systemLanguage: LanguageUtil.getSystemLanguage()) {
-                                    ModelDownloadItemView(model: $model, viewModel: viewModel)
-                                }
-                            }
-                        }
-                        
-                        Text("Memory")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .padding(.top, 8)
-                        
-                        ModelMemorySettingsView()
-                            .padding(12)
-                            .background(Color(.controlBackgroundColor).opacity(0.5))
-                            .cornerRadius(8)
-                        
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("Models Directory:")
-                                    .font(.subheadline)
-                                Button(action: {
-                                    NSWorkspace.shared.open(WhisperModelManager.shared.modelsDirectory)
-                                }) {
-                                    Label("Open Folder", systemImage: "folder")
-                                        .font(.subheadline)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Open models directory")
-                            }
-                            Text(WhisperModelManager.shared.modelsDirectory.path)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .textSelection(.enabled)
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(.textBackgroundColor).opacity(0.5))
-                                .cornerRadius(6)
-                        }
-                        .padding(.top, 8)
-                    }
-                } else if viewModel.selectedEngine == "tinyasr" {
-                    TinyCatalogView(language: $viewModel.selectedLanguage)
-
-                    Text("Memory")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                        .padding(.top, 8)
-
-                    ModelMemorySettingsView()
-                        .padding(12)
-                        .background(Color(.controlBackgroundColor).opacity(0.5))
-                        .cornerRadius(8)
-                } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Parakeet Model")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                        
-                        Text("Download Models")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .padding(.top, 8)
-                        
-                        VStack(spacing: 12) {
-                            ForEach($viewModel.downloadableFluidAudioModels) { $model in
-                                FluidAudioModelDownloadItemView(model: $model, viewModel: viewModel)
-                            }
-                        }
-                        
-                        Text("Memory")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .padding(.top, 8)
-                        
-                        ModelMemorySettingsView()
-                            .padding(12)
-                            .background(Color(.controlBackgroundColor).opacity(0.5))
-                            .cornerRadius(8)
-                        
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("Models Directory:")
-                                    .font(.subheadline)
-                                Button(action: {
-                                    let cacheDir = AsrModels.defaultCacheDirectory(for: .v3)
-                                    let parentDir = cacheDir.deletingLastPathComponent()
-                                    NSWorkspace.shared.open(parentDir)
-                                }) {
-                                    Label("Open Folder", systemImage: "folder")
-                                        .font(.subheadline)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Open models directory")
-                            }
-                            Text(AsrModels.defaultCacheDirectory(for: .v3).deletingLastPathComponent().path)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .textSelection(.enabled)
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(.textBackgroundColor).opacity(0.5))
-                                .cornerRadius(6)
-                        }
-                        .padding(.top, 8)
-                    }
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.controlBackgroundColor).opacity(0.3))
-            .cornerRadius(12)
-            // Inside the scroll view, like the other tabs: padding around the
-            // ScrollView itself would push the scroll bar away from the edge.
-            .padding()
-        }
-    }
-    
-    private var transcriptionSettings: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                // Language Settings
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Language Settings")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Transcription Language")
-                            .font(.subheadline)
-                        
-                        Picker("Language", selection: $viewModel.selectedLanguage) {
-                            ForEach(viewModel.supportedLanguages, id: \.self) { code in
-                                Text(TinyCatalog.name(code))
-                                    .tag(code)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color(.controlBackgroundColor))
-                        .cornerRadius(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        
-                        if Settings.asianLanguages.contains(String(viewModel.selectedLanguage.prefix(2))) {
-                            HStack {
-                                Text("Use Asian Autocorrect")
-                                    .font(.subheadline)
-                                Spacer()
-                                Toggle("", isOn: $viewModel.useAsianAutocorrect)
-                                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                    .labelsHidden()
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
-                // Output Options
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Output Options")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Show Timestamps")
-                                .font(.subheadline)
-                            Spacer()
-                            Toggle("", isOn: $viewModel.showTimestamps)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                        
-                        if viewModel.selectedEngine != "tinyasr" {
-                            HStack {
-                                Text("Suppress Blank Audio")
-                                    .font(.subheadline)
-                                Spacer()
-                                Toggle("", isOn: $viewModel.suppressBlankAudio)
-                                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                    .labelsHidden()
-                            }
-                        }
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Add Space After Sentence")
-                                    .font(.subheadline)
-                                Text("Appends a space when transcription ends with punctuation")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.addSpaceAfterSentence)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-
-                // Clipboard & Paste
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Clipboard & Paste")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Copy to Clipboard")
-                                    .font(.subheadline)
-                                Text("Keep transcription in clipboard after recording")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.autoCopyToClipboard)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Auto-paste Transcription")
-                                    .font(.subheadline)
-                                Text("Automatically paste into the focused app")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.autoPasteTranscription)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-
-                // Initial Prompt
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Initial Prompt (Whisper and tinyASR)")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextEditor(text: $viewModel.initialPrompt)
-                            .frame(height: 60)
-                            .padding(6)
-                            .background(Color(.textBackgroundColor))
-                            .cornerRadius(8)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
-                            )
-                            .disabled(viewModel.selectedEngine == "fluidaudio")
-                            .opacity(viewModel.selectedEngine == "fluidaudio" ? 0.5 : 1)
-
-                        Text("Optional context for the model, such as vocabulary, names or style. It is a hint, not a set of cleanup rules.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        if viewModel.selectedEngine == "fluidaudio" {
-                            Text("Not used by Parakeet. Your prompt is saved and applies when you switch to Whisper or tinyASR.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
-                // Transcriptions Directory
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Transcriptions Directory")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Directory:")
-                                .font(.subheadline)
-                            Spacer()
-                            Button(action: {
-                                NSWorkspace.shared.open(Recording.recordingsDirectory)
-                            }) {
-                                Label("Open Folder", systemImage: "folder")
-                                    .font(.subheadline)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Open transcriptions directory")
-                        }
-                        
-                        Text(Recording.recordingsDirectory.path)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .textSelection(.enabled)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.textBackgroundColor).opacity(0.5))
-                            .cornerRadius(6)
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
-                RecordingStorageSettingsView()
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.controlBackgroundColor).opacity(0.3))
-                    .cornerRadius(12)
-            }
-            .padding()
-        }
-    }
-    
-    private var advancedSettings: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                if viewModel.selectedEngine == "whisper" {
-                    VADSettingsView(threshold: $viewModel.vadThreshold)
-                }
-
-                // Decoding Strategy
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Decoding Strategy")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(viewModel.selectedEngine == "tinyasr" ? "Custom Beam Size (default 4)" : "Use Beam Search")
-                                .font(.subheadline)
-                            Spacer()
-                            Toggle("", isOn: $viewModel.useBeamSearch)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                                .help("Beam search can provide better results but is slower")
-                        }
-                        
-                        if viewModel.useBeamSearch {
-                            HStack {
-                                Text("Beam Size:")
-                                    .font(.subheadline)
-                                Spacer()
-                                Stepper("\(viewModel.beamSize)", value: $viewModel.beamSize, in: 1...10)
-                                    .help("Number of beams to use in beam search")
-                                    .frame(width: 120)
-                            }
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
-                if viewModel.selectedEngine != "tinyasr" {
-                    // Model Parameters
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Model Parameters")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-
-                        VStack(alignment: .leading, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("Temperature:")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Text(String(format: "%.2f", viewModel.temperature))
-                                        .font(.subheadline)
-                                        .foregroundColor(.secondary)
-                                }
-
-                                Slider(value: $viewModel.temperature, in: 0.0...1.0, step: 0.1)
-                                    .help("Higher values make the output more random")
-                            }
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("No Speech Threshold:")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Text(String(format: "%.2f", viewModel.noSpeechThreshold))
-                                        .font(.subheadline)
-                                        .foregroundColor(.secondary)
-                                }
-
-                                Slider(value: $viewModel.noSpeechThreshold, in: 0.0...1.0, step: 0.1)
-                                    .help("Threshold for detecting speech vs. silence")
-                            }
-                        }
-                    }
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.controlBackgroundColor).opacity(0.3))
-                    .cornerRadius(12)
-                }
-                // Debug Options
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Debug Options")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    HStack {
-                        Text("Debug Mode")
-                            .font(.subheadline)
-                        Spacer()
-                        Toggle("", isOn: $viewModel.debugMode)
-                            .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                            .labelsHidden()
-                            .help("Enable additional logging and debugging information")
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-            }
-            .padding()
-        }
-    }
-    
-    private enum TriggerMode: Hashable {
-        case keyCombo
-        case modifier
-        case mouse
-    }
-
-    @ViewBuilder
-    private func permissionWarning(message: String, isGranted: Bool, grantAction: @escaping () -> Void) -> some View {
-        if permissionsManager.hasCompletedInitialCheck && !isGranted {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(message)
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                
-                Button("Grant Permission") {
-                    grantAction()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            .padding(.top, 4)
-        }
-    }
-
-    private var triggerMode: TriggerMode {
-        if viewModel.mouseButtonHotkey != .none { return .mouse }
-        if viewModel.modifierOnlyHotkey != .none { return .modifier }
-        return .keyCombo
-    }
-    
-    private var shortcutSettings: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                // Recording Trigger
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Recording Trigger")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 16) {
-                        Picker("", selection: Binding(
-                            get: { triggerMode },
-                            set: { newMode in
-                                switch newMode {
-                                case .keyCombo:
-                                    viewModel.mouseButtonHotkey = .none
-                                    viewModel.modifierOnlyHotkey = .none
-                                case .modifier:
-                                    viewModel.mouseButtonHotkey = .none
-                                    if viewModel.modifierOnlyHotkey == .none {
-                                        viewModel.modifierOnlyHotkey =
-                                            ModifierKey(rawValue: AppPreferences.shared.lastModifierOnlyHotkey) ?? .leftCommand
-                                    }
-                                case .mouse:
-                                    viewModel.modifierOnlyHotkey = .none
-                                    if viewModel.mouseButtonHotkey == .none {
-                                        viewModel.mouseButtonHotkey = .middle
-                                    }
-                                }
-                            }
-                        )) {
-                            Text("Key Combination").tag(TriggerMode.keyCombo)
-                            Text("Single Modifier Key").tag(TriggerMode.modifier)
-                            Text("Mouse Button").tag(TriggerMode.mouse)
-                        }
-                        .pickerStyle(.segmented)
-
-                        switch triggerMode {
-                        case .modifier:
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("Modifier Key")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Picker("", selection: $viewModel.modifierOnlyHotkey) {
-                                        ForEach(ModifierKey.allCases.filter { $0 != .none }) { key in
-                                            Text(key.displayName).tag(key)
-                                        }
-                                    }
-                                    .pickerStyle(.menu)
-                                    .frame(width: 200)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(Color(.textBackgroundColor).opacity(0.5))
-                                .cornerRadius(8)
-
-                                Text("One-tap to toggle recording")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-
-                                permissionWarning(
-                                    message: "⚠️ This mode requires Input Monitoring permission. macOS requires this to detect single modifier key presses globally. Only modifier key events (⌘, ⌥, ⇧, ⌃, Fn) are monitored — no regular keystrokes are captured.",
-                                    isGranted: permissionsManager.isInputMonitoringPermissionGranted
-                                ) {
-                                    permissionsManager.requestInputMonitoringPermissionOrOpenSystemPreferences()
-                                }
-                            }
-                        case .mouse:
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("Mouse Button")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Picker("", selection: $viewModel.mouseButtonHotkey) {
-                                        ForEach(MouseButton.allCases.filter { $0 != .none }) { button in
-                                            Text(button.displayName).tag(button)
-                                        }
-                                    }
-                                    .pickerStyle(.menu)
-                                    .frame(width: 200)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(Color(.textBackgroundColor).opacity(0.5))
-                                .cornerRadius(8)
-
-                                Text("Click to toggle recording, or hold when Hold to Record is on. The left and right buttons are reserved — pick the middle or an extra (thumb) button.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-
-                                permissionWarning(
-                                    message: "⚠️ This mode requires Accessibility permission so the button can be detected globally and used only as a recording trigger. Only the selected mouse button is intercepted — no other clicks or keystrokes are captured.",
-                                    isGranted: permissionsManager.isAccessibilityPermissionGranted
-                                ) {
-                                    permissionsManager.requestAccessibilityPermissionOrOpenSystemPreferences()
-                                }
-                            }
-                        case .keyCombo:
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("Shortcut")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    KeyboardShortcuts.Recorder("", name: .toggleRecord)
-                                        .frame(width: 150)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(Color(.textBackgroundColor).opacity(0.5))
-                                .cornerRadius(8)
-
-                                if isRecordingNewShortcut {
-                                    Text("Press your new shortcut combination...")
-                                        .foregroundColor(.secondary)
-                                        .font(.subheadline)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-                
-                // Recording Behavior
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Recording Behavior")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Hold to Record")
-                                    .font(.subheadline)
-                                Text("Hold the shortcut to record, release to stop")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.holdToRecord)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                        
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Hold only")
-                                    .font(.subheadline)
-                                Text("Record only while the shortcut is held; a short tap does nothing")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.strictHoldToRecord)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                        .disabled(!viewModel.holdToRecord)
-                        .opacity(viewModel.holdToRecord ? 1 : 0.5)
-                        
-                        HStack {
-                            Text("Play sound when recording starts")
-                                .font(.subheadline)
-                            Spacer()
-                            Toggle("", isOn: $viewModel.playSoundOnRecordStart)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                                .help("Play a notification sound when recording begins")
-                        }
-                        
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Cancel without confirmation")
-                                    .font(.subheadline)
-                                Text("Skip the double-Esc confirmation for recordings longer than 10 seconds")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $viewModel.escCancelWithoutConfirmation)
-                                .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                                .labelsHidden()
-                        }
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-
-                // Application
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Application")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Start hidden in menu bar")
-                                .font(.subheadline)
-                            Text("Launch without opening the main window; use the menu bar icon to open it")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $viewModel.startHiddenInMenuBar)
-                            .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                            .labelsHidden()
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.controlBackgroundColor).opacity(0.3))
-                .cornerRadius(12)
-            }
-            .padding()
-        }
-    }
-}
-
 struct SettingsFluidAudioModel: Identifiable {
     let id = UUID()
     let name: String
@@ -1661,7 +888,7 @@ struct FluidAudioModelDownloadItemView: View {
                     .font(.subheadline)
                     .fontWeight(.medium)
                 
-                Text(model.description)
+                Text(model.isDownloaded ? "\(model.description) · \(model.sizeString)" : model.description)
                     .font(.caption)
                     .foregroundColor(.secondary)
                 
@@ -1683,18 +910,22 @@ struct FluidAudioModelDownloadItemView: View {
                 .controlSize(.small)
             } else if model.isDownloaded {
                 if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
-                        .imageScale(.large)
+                    Label("In Use", systemImage: "checkmark")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 } else {
                     Button(action: {
                         viewModel.fluidAudioModelVersion = model.version
                     }) {
                         Text("Select")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                DeleteModelButton(name: model.name, isInUse: isSelected) {
+                    try viewModel.deleteFluidAudioModel(model)
+                }
+                .disabled(viewModel.isDownloading)
             } else {
                 HStack(spacing: 8) {
                     Text(model.sizeString)
@@ -1721,9 +952,6 @@ struct FluidAudioModelDownloadItemView: View {
                 }
             }
         }
-        .padding(12)
-        .background(isSelected ? Color(.controlBackgroundColor).opacity(0.7) : Color(.controlBackgroundColor).opacity(0.5))
-        .cornerRadius(8)
         .contentShape(Rectangle())
         .onTapGesture {
             if model.isDownloaded && !isSelected {
@@ -1735,6 +963,36 @@ struct FluidAudioModelDownloadItemView: View {
         } message: {
             Text(errorMessage)
         }
+    }
+}
+
+struct DeleteModelButton: View {
+    let name: String
+    let isInUse: Bool
+    let delete: () throws -> Void
+    @State private var isConfirming = false
+    @State private var error: String?
+
+    var body: some View {
+        Button { isConfirming = true } label: { Image(systemName: "trash") }
+            .buttonStyle(.borderless)
+            .help("Delete model")
+            .accessibilityLabel("Delete \(name)")
+            .alert("Delete \(name)?", isPresented: $isConfirming) {
+                Button("Delete", role: .destructive) {
+                    do { try delete() } catch { self.error = error.localizedDescription }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(isInUse
+                     ? "This model is in use. Another installed model takes over, or dictation stops until you download one."
+                     : "You can download it again later.")
+            }
+            .alert("Model could not be deleted", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(error ?? "")
+            }
     }
 }
 
@@ -1753,31 +1011,20 @@ struct ModelMemorySettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Unload model when idle")
-                        .font(.subheadline)
-                    Text("Frees memory; the next dictation waits for the model to load again")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Picker("", selection: Binding(
-                    get: { minutes },
-                    set: { newValue in
-                        minutes = newValue
-                        AppPreferences.shared.modelUnloadAfterMinutes = newValue
-                        TranscriptionService.shared.scheduleIdleUnload()
-                    }
-                )) {
-                    ForEach(Self.options, id: \.self) { value in
-                        Text(Self.label(for: value)).tag(value)
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(width: 120)
+        Picker(selection: Binding(
+            get: { minutes },
+            set: { newValue in
+                minutes = newValue
+                AppPreferences.shared.modelUnloadAfterMinutes = newValue
+                TranscriptionService.shared.scheduleIdleUnload()
             }
+        )) {
+            ForEach(Self.options, id: \.self) { value in
+                Text(Self.label(for: value)).tag(value)
+            }
+        } label: {
+            Text("Unload model when idle")
+            Text("Frees memory; the next dictation waits for the model to load again")
         }
     }
 }
@@ -1787,6 +1034,8 @@ struct RecordingStorageSettingsView: View {
     @State private var keepAudio = AppPreferences.shared.keepAudioRecordings
     @State private var retentionDays = AppPreferences.shared.autoDeleteRecordingsAfterDays
     @State private var diskUsage: Int64 = 0
+    @State private var recordingsCount = 0
+    @State private var isConfirmingDeleteAll = false
     @State private var showConfirmation = false
     @State private var pendingDays = 0
     @State private var pendingCount = 0
@@ -1795,93 +1044,60 @@ struct RecordingStorageSettingsView: View {
     private let dayOptions = [1, 7, 14, 30, 90]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("History Storage")
-                .font(.headline)
-                .foregroundColor(.primary)
+        Section("Storage") {
+            LabeledContent {
+                Button("Delete All…", role: .destructive) { isConfirmingDeleteAll = true }
+                    .disabled(recordingsCount == 0)
+            } label: {
+                Text(countLabel(recordingsCount, singular: "recording", plural: "recordings"))
+                Text("\(formattedUsage) on disk")
+            }
+            .alert("Delete All Recordings?", isPresented: $isConfirmingDeleteAll) {
+                Button("Delete All", role: .destructive) { RecordingStore.shared.deleteAllRecordings() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("\(countLabel(recordingsCount, singular: "recording", plural: "recordings")) (\(formattedUsage)) and their transcriptions will be deleted. This action cannot be undone.")
+            }
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Recordings on disk:")
-                        .font(.subheadline)
-                    Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: diskUsage, countStyle: .file))
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+            Toggle(isOn: Binding(
+                get: { keepAudio },
+                set: { newValue in
+                    keepAudio = newValue
+                    AppPreferences.shared.keepAudioRecordings = newValue
                 }
+            )) {
+                Text("Keep audio recordings")
+                Text("Off: audio is deleted after transcription, only the text is kept")
+            }
+            .help("Recordings without audio cannot be played or transcribed again")
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Keep audio recordings")
-                            .font(.subheadline)
-                        Text("Off: audio is deleted after transcription, only the text is kept")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+            // One control: the age matters only while deletion is on, and it can
+            // be chosen without first deleting by another age.
+            Picker(selection: Binding(
+                get: { autoDeleteEnabled ? retentionDays : 0 },
+                set: { days in
+                    if days > 0 {
+                        requestAutoDelete(days: days)
+                    } else {
+                        autoDeleteEnabled = false
+                        AppPreferences.shared.autoDeleteRecordingsEnabled = false
                     }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { keepAudio },
-                        set: { newValue in
-                            keepAudio = newValue
-                            AppPreferences.shared.keepAudioRecordings = newValue
-                        }
-                    ))
-                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                    .labelsHidden()
-                    .help("Recordings without audio cannot be played or transcribed again")
                 }
-
-                HStack {
-                    Text("Delete recordings older than")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { retentionDays },
-                        set: { newValue in
-                            if autoDeleteEnabled {
-                                requestAutoDelete(days: newValue)
-                            } else {
-                                retentionDays = newValue
-                                AppPreferences.shared.autoDeleteRecordingsAfterDays = newValue
-                            }
-                        }
-                    )) {
-                        ForEach(dayOptions, id: \.self) { days in
-                            Text(countLabel(days, singular: "day", plural: "days")).tag(days)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 120)
+            )) {
+                Text("Never").tag(0)
+                ForEach(dayOptions, id: \.self) { days in
+                    Text("After \(countLabel(days, singular: "day", plural: "days"))").tag(days)
                 }
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-delete old recordings")
-                            .font(.subheadline)
-                        Text("Removes both audio files and their transcriptions from history")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { autoDeleteEnabled },
-                        set: { newValue in
-                            if newValue {
-                                requestAutoDelete(days: retentionDays)
-                            } else {
-                                autoDeleteEnabled = false
-                                AppPreferences.shared.autoDeleteRecordingsEnabled = false
-                            }
-                        }
-                    ))
-                    .toggleStyle(SwitchToggleStyle(tint: Color.accentColor))
-                    .labelsHidden()
-                    .help("Automatically delete recordings and their transcriptions older than the selected number of days")
-                }
+            } label: {
+                Text("Auto-delete recordings")
+                Text("Removes both audio files and their transcriptions from history")
             }
         }
         .onAppear {
-            refreshDiskUsage()
+            refreshUsage()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RecordingStore.recordingsDidUpdateNotification)) { _ in
+            refreshUsage()
         }
         .alert("Delete Old Recordings?", isPresented: $showConfirmation) {
             Button("Delete", role: .destructive) {
@@ -1918,15 +1134,21 @@ struct RecordingStorageSettingsView: View {
         AppPreferences.shared.autoDeleteRecordingsEnabled = true
         Task { @MainActor in
             try? await RecordingStore.shared.deleteRecordings(olderThanDays: days)
-            refreshDiskUsage()
+            refreshUsage()
         }
     }
 
-    private func refreshDiskUsage() {
+    private var formattedUsage: String {
+        ByteCountFormatter.string(fromByteCount: diskUsage, countStyle: .file)
+    }
+
+    private func refreshUsage() {
         Task.detached {
             let usage = RecordingStore.recordingsDiskUsage()
+            let count = (try? await RecordingStore.shared.recordingsCount()) ?? 0
             await MainActor.run {
                 diskUsage = usage
+                recordingsCount = count
             }
         }
     }
@@ -1969,7 +1191,7 @@ struct ModelDownloadItemView: View {
                     }
                 }
                 
-                Text(model.description)
+                Text(model.isDownloaded ? "\(model.description) · \(model.sizeString)" : model.description)
                     .font(.caption)
                     .foregroundColor(.secondary)
 
@@ -1991,9 +1213,9 @@ struct ModelDownloadItemView: View {
                 .controlSize(.small)
             } else if model.isDownloaded {
                 if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
-                        .imageScale(.large)
+                    Label("In Use", systemImage: "checkmark")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 } else {
                     Button(action: {
                         let modelPath = WhisperModelManager.shared.modelsDirectory.appendingPathComponent(model.filename).path
@@ -2001,9 +1223,13 @@ struct ModelDownloadItemView: View {
                     }) {
                         Text("Select")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                DeleteModelButton(name: model.name, isInUse: isSelected) {
+                    try viewModel.deleteModel(model)
+                }
+                .disabled(viewModel.isDownloading)
             } else {
                 HStack(spacing: 8) {
                     Text(model.sizeString)
@@ -2030,9 +1256,6 @@ struct ModelDownloadItemView: View {
                 }
             }
         }
-        .padding(12)
-        .background(isSelected ? Color(.controlBackgroundColor).opacity(0.7) : Color(.controlBackgroundColor).opacity(0.5))
-        .cornerRadius(8)
         .contentShape(Rectangle())
         .onTapGesture {
             if model.isDownloaded && !isSelected {

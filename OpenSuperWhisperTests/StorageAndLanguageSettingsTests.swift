@@ -82,13 +82,13 @@ final class LanguageSupportTests: XCTestCase {
     func testSupportedLanguages_parakeetV3_excludesUnsupportedLanguages() {
         let languages = LanguageUtil.supportedLanguages(engine: "fluidaudio", fluidAudioModelVersion: "v3")
 
-        for unsupported in ["auto", "zh", "ja", "ko", "ar", "tr", "he", "hi", "id", "ca"] {
+        for unsupported in ["zh", "ja", "ko", "ar", "tr", "he", "hi", "id", "ca"] {
             XCTAssertFalse(languages.contains(unsupported), "\(unsupported) must not be offered for Parakeet v3")
         }
-        for supported in ["en", "de", "ru", "uk", "pl", "mt"] {
+        for supported in ["auto", "en", "de", "ru", "uk", "pl", "mt"] {
             XCTAssertTrue(languages.contains(supported), "\(supported) must be offered for Parakeet v3")
         }
-        XCTAssertEqual(languages.count, 25)
+        XCTAssertEqual(languages.count, 26, "25 languages and auto-detection")
     }
 
     func testAllParakeetV3LanguagesHaveDisplayNames() {
@@ -98,8 +98,9 @@ final class LanguageSupportTests: XCTestCase {
     }
 
     func testFallbackLanguage() {
-        XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "fluidaudio"), "en")
-        XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "whisper"), "auto")
+        XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "fluidaudio", fluidAudioModelVersion: "v2"), "en")
+        XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "fluidaudio", fluidAudioModelVersion: "v3"), "auto")
+        XCTAssertEqual(LanguageUtil.fallbackLanguage(engine: "whisper", fluidAudioModelVersion: "v2"), "auto")
     }
 }
 
